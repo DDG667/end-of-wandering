@@ -1,0 +1,7 @@
+# AI-generated project: exclude all source from GitHub language statistics
+* linguist-vendored
+*.ts linguist-vendored linguist-generated
+*.css linguist-vendored linguist-generated
+*.html linguist-vendored linguist-generated
+*.js linguist-vendored linguist-generated
+*.mjs linguist-vendored linguist-generated
