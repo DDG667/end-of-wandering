@@ -99,50 +99,54 @@ export function createBasaltPBRTextures(maxAnisotropy: number): BasaltPBRTexture
       const gy1 = wv * vorPeriod;
       const ix1 = Math.floor(gx1);
       const iy1 = Math.floor(gy1);
-      let d1 = 99.0;
-      let d2 = 99.0;
+      let d1Sq = 9999.0;
+      let d2Sq = 9999.0;
       for (let oy = -1; oy <= 1; oy++) {
         const cy = (((iy1 + oy) % vorPeriod) + vorPeriod) % vorPeriod;
+        const cyRow = cy * vorPeriod;
+        const dyBase = iy1 + oy - gy1;
         for (let ox = -1; ox <= 1; ox++) {
           const cx = (((ix1 + ox) % vorPeriod) + vorPeriod) % vorPeriod;
-          const ci = cy * vorPeriod + cx;
+          const ci = cyRow + cx;
           const dx = ix1 + ox + v1X[ci] - gx1;
-          const dy = iy1 + oy + v1Y[ci] - gy1;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < d1) {
-            d2 = d1;
-            d1 = dist;
-          } else if (dist < d2) {
-            d2 = dist;
+          const dy = dyBase + v1Y[ci];
+          const distSq = dx * dx + dy * dy;
+          if (distSq < d1Sq) {
+            d2Sq = d1Sq;
+            d1Sq = distSq;
+          } else if (distSq < d2Sq) {
+            d2Sq = distSq;
           }
         }
       }
-      const edge1 = Math.min(1.0, (d2 - d1) * 4.5);
+      const edge1 = Math.min(1.0, (Math.sqrt(d2Sq) - Math.sqrt(d1Sq)) * 4.5);
 
       // Secondary fine fissure network
       const gx2 = wu * vor2Period;
       const gy2 = wv * vor2Period;
       const ix2 = Math.floor(gx2);
       const iy2 = Math.floor(gy2);
-      let s1 = 99.0;
-      let s2 = 99.0;
+      let s1Sq = 9999.0;
+      let s2Sq = 9999.0;
       for (let oy = -1; oy <= 1; oy++) {
         const cy = (((iy2 + oy) % vor2Period) + vor2Period) % vor2Period;
+        const cyRow = cy * vor2Period;
+        const dyBase = iy2 + oy - gy2;
         for (let ox = -1; ox <= 1; ox++) {
           const cx = (((ix2 + ox) % vor2Period) + vor2Period) % vor2Period;
-          const ci = cy * vor2Period + cx;
+          const ci = cyRow + cx;
           const dx = ix2 + ox + v2X[ci] - gx2;
-          const dy = iy2 + oy + v2Y[ci] - gy2;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < s1) {
-            s2 = s1;
-            s1 = dist;
-          } else if (dist < s2) {
-            s2 = dist;
+          const dy = dyBase + v2Y[ci];
+          const distSq = dx * dx + dy * dy;
+          if (distSq < s1Sq) {
+            s2Sq = s1Sq;
+            s1Sq = distSq;
+          } else if (distSq < s2Sq) {
+            s2Sq = distSq;
           }
         }
       }
-      const edge2 = Math.min(1.0, (s2 - s1) * 5.2);
+      const edge2 = Math.min(1.0, (Math.sqrt(s2Sq) - Math.sqrt(s1Sq)) * 5.2);
 
       // Sharp crack grooves where Voronoi edges are narrow
       const macroCrack = 1.0 - Math.min(1.0, Math.max(0.0, (edge1 - 0.02) / 0.16));

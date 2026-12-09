@@ -13,7 +13,7 @@ Initialized in [src/main.ts](../src/main.ts):
   2. `RenderPass(scene, camera)`
   3. `UnrealBloomPass` (`strength = 0.30`, `radius = 0.68`, `threshold = 1.04`)
   4. `ShaderPass(CINEMATIC_GRADE_SHADER)`: sprint-modulated peripheral chromatic micro-dispersion (`uSprintAmount`), anti-solar prism flare & bokeh ghosts (`uSunVis`), gentle S-curve filmic contrast, cool navy shadow tint, vignette, and fine frame grain
-  5. `OutputPass` (linear-to-sRGB conversion & tone mapping finalization)
+  (No separate `OutputPass`: exact Three.js 0.187 ACES filmic tone mapping + linear→sRGB is folded into `CINEMATIC_GRADE_SHADER` with `gradePass.material.toneMapped = false`, saving one full-res pass. Renderer uses `antialias: false`; MSAA comes from `composerTarget.samples = 4`.)
 
 ---
 
@@ -29,8 +29,9 @@ Initialized in [src/main.ts](../src/main.ts):
 | `crystals.ts` | Glowing corals & amethyst clusters | Procedural smooth staghorn coral branches, hexagonal amethyst crystal spires, dynamic `PointLight` fills, and solid `RockCollider` volumes for large clusters |
 | `landmarks.ts` | Monoliths, column fortresses, shards & lilies | Rune-inlaid basalt monoliths + plinths, hexagonal basalt column causeways on `(42, -52)` and `(-46, -72)`, levitating double-terminated crystal shards with astrolabe rings, floating water star-lilies (`115`), shoreline cobbles (`720`), returning `colliders: RockCollider[]` |
 | `flora.ts` | Multi-layer procedural vegetation | Instanced silky meadow grass (buffer capacity `138,000`, camera-proximity parting), curved lavender lupine spires (`SphereGeometry` florets), 2-tier ground star blossoms (`maxStars = 880`), and coastal star-reeds (`maxReeds = 860`) |
-| `ruins.ts` | Distant twilight megastructures | `22` skyline towers (`325m–645m`) with dark shoal foundations, recessed skybridges, rooftop spires, axis-aligned facade panels & horizon blend |
-| `vfx.ts` | Dynamic aerial particles & streams | Exports `LIGHT_STREAM_GLSL`. `320` star lilies (`260` endless horizon stream + `60` foreground drifts), `328` swallowtail butterflies (`124` ascending sunset stream + `44` sanctuary/meadow flyers + `160` perimeter orbital rings across `5` halos), `1,400` motes, `40` lagoon/islet mist veils, `168` rising light-filaments |
+| `ruins.ts` | Distant twilight megastructures | `22` map-edge mega-pillars (`325m–645m`) with chamfered basalt cores, corner buttresses, recessed obsidian glazing bays, cyan conduits, diagonal truss bracing, 3-tier chamfered seawall bases, distance-gated triplanar weathering, and exact per-component 2D OBB colliders (`RockCollider` with `halfW/halfD/axX/axZ/azX/azZ`, `kind: 'ruin'`) so players can't clip through shafts/podiums/skybridges |
+| *(world edge)* | Endless ocean | No air wall (`maxRadius = Infinity`). The `1420m` water disc recenters on the camera each frame while world-space coordinates stay locked (no texture sliding) |
+| `vfx.ts` | Dynamic aerial particles & streams | Exports `LIGHT_STREAM_GLSL`. `320` star lilies (`260` endless horizon stream + `60` foreground drifts), `328` swallowtail butterflies (`124` ascending sunset stream + `44` sanctuary/meadow flyers + `160` perimeter orbital rings across `5` halos), 1 larger hero companion swallowtail butterfly that leisurely, randomly wanders yet continuously orbits the player (radius `2.25–3.95m`) with a stardust wake, `1,400` motes, `40` lagoon/islet mist veils, `168` rising light-filaments |
 
 ---
 

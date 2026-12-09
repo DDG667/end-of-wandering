@@ -44,6 +44,7 @@ uniform float uTime;
 uniform vec3 uSunDir;
 uniform vec3 uCameraPos;
 uniform vec4 uRipples[${MAX_RIPPLES}];
+uniform int uRippleCount;
 
 varying vec4 vReflUv;
 varying vec3 vWorldPos;
@@ -80,17 +81,23 @@ void main() {
   // Sun-aligned anisotropic coordinates so wavelets stretch horizontally across sunset path (step_69_shot_1)
   vec2 wp = vec2(dot(p, sunRight), dot(p, sunFwd));
 
-  // 4-octave anisotropic brushed-glass micro-ripples
-  float w1 = noise2(vec2(wp.x * 0.42 + t * 0.08, wp.y * 1.55 - t * 0.10));
-  float w2 = noise2(vec2(wp.x * 0.95 - t * 0.07, wp.y * 3.40 + t * 0.14));
-  float w3 = noise2(vec2(wp.x * 2.15 + t * 0.05, wp.y * 6.80 - t * 0.11));
-  float w4 = noise2(vec2(wp.x * 4.20 - t * 0.04, wp.y * 11.50 + t * 0.08));
+  float microFade = 1.0 - smoothstep(25.0, 195.0, dist);
+  float w2 = 0.5;
+  float w3 = 0.5;
+  vec2 microGrad = vec2(0.0);
+  if (microFade > 0.001) {
+    // 4-octave anisotropic brushed-glass micro-ripples
+    float w1 = noise2(vec2(wp.x * 0.42 + t * 0.08, wp.y * 1.55 - t * 0.10));
+    w2 = noise2(vec2(wp.x * 0.95 - t * 0.07, wp.y * 3.40 + t * 0.14));
+    w3 = noise2(vec2(wp.x * 2.15 + t * 0.05, wp.y * 6.80 - t * 0.11));
+    float w4 = noise2(vec2(wp.x * 4.20 - t * 0.04, wp.y * 11.50 + t * 0.08));
 
-  vec2 slopeAligned = vec2(
-    (w1 - 0.5) * 0.006 + (w2 - 0.5) * 0.004 + (w3 - 0.5) * 0.003 + (w4 - 0.5) * 0.002,
-    (w1 - 0.5) * 0.015 + (w2 - 0.5) * 0.013 + (w3 - 0.5) * 0.009 + (w4 - 0.5) * 0.005
-  );
-  vec2 microGrad = sunRight * slopeAligned.x + sunFwd * slopeAligned.y;
+    vec2 slopeAligned = vec2(
+      (w1 - 0.5) * 0.006 + (w2 - 0.5) * 0.004 + (w3 - 0.5) * 0.003 + (w4 - 0.5) * 0.002,
+      (w1 - 0.5) * 0.015 + (w2 - 0.5) * 0.013 + (w3 - 0.5) * 0.009 + (w4 - 0.5) * 0.005
+    );
+    microGrad = sunRight * slopeAligned.x + sunFwd * slopeAligned.y;
+  }
 
   float terrainH = -0.60;
   float glowProx = 0.0;
@@ -111,14 +118,18 @@ void main() {
   vec2 rippleDistort = vec2(0.0);
   float rippleGlow = 0.0;
   for (int i = 0; i < ${MAX_RIPPLES}; i++) {
+    if (i >= uRippleCount) break;
     vec4 rp = uRipples[i];
     if (rp.w <= 0.001) continue;
     float age = uTime - rp.z;
     if (age < 0.0 || age > 6.5) continue;
 
     vec2 delta = p - rp.xy;
-    float rDist = length(delta);
     float radius = age * 2.15;
+    float maxR = radius + 1.5;
+    float rDistSq = dot(delta, delta);
+    if (rDistSq > maxR * maxR) continue;
+    float rDist = sqrt(rDistSq);
     float lifeFade = (1.0 - smoothstep(0.0, 6.5, age)) * rp.w;
 
     float d1 = (rDist - radius) * 7.8;
@@ -136,8 +147,8 @@ void main() {
     rippleGlow += (waveSum * 1.15 + centerAura) * lifeFade;
   }
 
-  float microFade = 1.0 - smoothstep(25.0, 195.0, dist);
-  vec2 totalDistort = microGrad * microFade + rippleDistort;
+  float totalDistortFade = microFade;
+  vec2 totalDistort = microGrad * totalDistortFade + rippleDistort;
   vec3 normal = normalize(vec3(-totalDistort.x * 2.8, 1.0, -totalDistort.y * 3.0));
 
   // 5-tap vertically brushed reflection filter to shimmer & elongate sun pillar column on water
@@ -154,7 +165,7 @@ void main() {
   float ndotv = clamp(dot(normal, viewDir), 0.0, 1.0);
   float fresnel = 0.26 + 0.74 * pow(max(1.0 - ndotv, 1e-4), 3.2);
 
-  vec2 dXZ = normalize(p + vec2(1e-5));
+  vec2 dXZ = normalize((vWorldPos.xz - uCameraPos.xz) + vec2(1e-5));
   float sunAlign = clamp(dot(dXZ, sunFwd) * 0.5 + 0.5, 0.0, 1.0);
 
   vec3 deepTint = mix(vec3(0.005, 0.009, 0.032), vec3(0.036, 0.024, 0.056), sunAlign * 0.42);
@@ -164,26 +175,31 @@ void main() {
   vec3 col = mix(waterBody, reflCol, fresnel);
 
   // Subtle organic liquid meniscus wave seams modulated by shoreline breakup & grazing Fresnel (never neon blue outline)
-  float shoreBreak = 0.35 + 0.65 * noise2(p * 1.15 + vec2(3.1, -2.4));
-  float tideWave = sin(p.x * 0.65 + p.y * 0.48 + t * 0.55) * 0.026;
-  float grazingMask = 0.30 + 0.70 * (1.0 - ndotv);
-  float waveCrest = smoothstep(0.32, 0.85, w2 * 0.55 + w3 * 0.45);
-  float dm0 = (terrainH + 0.015) * 58.0;
-  float dm1 = (terrainH + 0.14 + tideWave) * 60.0;
-  float dm2 = (terrainH + 0.30 - tideWave * 0.8) * 56.0;
-  float shoreMeniscus = exp(-(dm0 * dm0)) * shoreBreak;
-  float outerMeniscus1 = exp(-(dm1 * dm1)) * waveCrest;
-  float outerMeniscus2 = exp(-(dm2 * dm2)) * waveCrest * 0.72;
-  vec3 meniscusCol = mix(vec3(0.24, 0.48, 0.96), vec3(0.64, 0.52, 0.88), sunAlign * 0.48);
-  col += meniscusCol * (shoreMeniscus * 0.05 + outerMeniscus1 * 0.07 + outerMeniscus2 * 0.05) * grazingMask;
+  if (terrainH > -0.45) {
+    float shoreBreak = 0.35 + 0.65 * noise2(p * 1.15 + vec2(3.1, -2.4));
+    float tideWave = sin(p.x * 0.65 + p.y * 0.48 + t * 0.55) * 0.026;
+    float grazingMask = 0.30 + 0.70 * (1.0 - ndotv);
+    float waveCrest = smoothstep(0.32, 0.85, w2 * 0.55 + w3 * 0.45);
+    float dm0 = (terrainH + 0.015) * 58.0;
+    float dm1 = (terrainH + 0.14 + tideWave) * 60.0;
+    float dm2 = (terrainH + 0.30 - tideWave * 0.8) * 56.0;
+    float shoreMeniscus = exp(-(dm0 * dm0)) * shoreBreak;
+    float outerMeniscus1 = exp(-(dm1 * dm1)) * waveCrest;
+    float outerMeniscus2 = exp(-(dm2 * dm2)) * waveCrest * 0.72;
+    vec3 meniscusCol = mix(vec3(0.24, 0.48, 0.96), vec3(0.64, 0.52, 0.88), sunAlign * 0.48);
+    col += meniscusCol * (shoreMeniscus * 0.05 + outerMeniscus1 * 0.07 + outerMeniscus2 * 0.05) * grazingMask;
+  }
 
   // Apply baked rock contact-AO shadow deepening tucked under basalt overhangs
   col *= mix(1.0, contactAO, 1.0 - smoothstep(0.0, 0.42, waterDepth));
 
   // Translucent royal-cobalt tidal underglow pooling in open shallow channels (zero hard rim on outer night shores)
   float shallowBand = smoothstep(0.0, 0.08, waterDepth) * (1.0 - smoothstep(0.14, 0.68, waterDepth));
-  float puddleNoise = noise2(p * 0.34 + vec2(2.3, -1.7));
   float sanctuaryMask = 1.0 - smoothstep(18.0, 32.0, length(p));
+  float puddleNoise = 0.0;
+  if (shallowBand * sanctuaryMask > 0.001) {
+    puddleNoise = noise2(p * 0.34 + vec2(2.3, -1.7));
+  }
   float tidalGlow = shallowBand * (0.22 + 0.35 * puddleNoise) * sanctuaryMask + glowProx * (1.0 - smoothstep(0.04, 0.64, waterDepth)) * 0.92;
   float pulse = 0.88 + 0.12 * sin(t * 1.25 + p.x * 0.22);
   col += vec3(0.035, 0.17, 0.92) * tidalGlow * 0.72 * pulse;
@@ -201,15 +217,17 @@ void main() {
   }
 
   // Crisp circular sub-cell star sparkles glinting softly in shallow glowing tidal sand (zero square pixel grid)
-  vec2 cellId = floor(p * 9.5);
-  vec2 cellUv = fract(p * 9.5) - 0.5;
-  float cellRand = hash21(cellId);
-  vec2 sparkOff = (vec2(hash21(cellId + 7.1), hash21(cellId + 13.7)) - 0.5) * 0.55;
-  float sparkDist = length(cellUv - sparkOff);
-  float sparkSpot = smoothstep(0.18, 0.02, sparkDist) * step(0.88, cellRand);
-  float fleckMask = sparkSpot * (shallowBand * sanctuaryMask + glowProx * 0.65) * (1.0 - smoothstep(10.0, 38.0, dist));
-  float fleckTwinkle = 0.45 + 0.55 * sin(t * 3.8 + cellRand * 45.0);
-  col += vec3(0.40, 0.78, 1.42) * fleckMask * fleckTwinkle * 0.88;
+  if (dist < 38.0 && (shallowBand * sanctuaryMask + glowProx * 0.65) > 0.001) {
+    vec2 cellId = floor(p * 9.5);
+    vec2 cellUv = fract(p * 9.5) - 0.5;
+    float cellRand = hash21(cellId);
+    vec2 sparkOff = (vec2(hash21(cellId + 7.1), hash21(cellId + 13.7)) - 0.5) * 0.55;
+    float sparkDist = length(cellUv - sparkOff);
+    float sparkSpot = smoothstep(0.18, 0.02, sparkDist) * step(0.88, cellRand);
+    float fleckMask = sparkSpot * (shallowBand * sanctuaryMask + glowProx * 0.65) * (1.0 - smoothstep(10.0, 38.0, dist));
+    float fleckTwinkle = 0.45 + 0.55 * sin(t * 3.8 + cellRand * 45.0);
+    col += vec3(0.40, 0.78, 1.42) * fleckMask * fleckTwinkle * 0.88;
+  }
 
   // Interactive & ambient glowing cobalt ripple rings
   col += vec3(0.14, 0.44, 1.38) * rippleGlow * 0.95;
@@ -239,8 +257,9 @@ export function createMirrorWater(
 ): MirrorWaterSystem {
   const geo = new THREE.CircleGeometry(1420, 128);
 
-  const initialWidth = Math.min(2560, Math.max(1024, Math.floor(window.innerWidth * 1.35)));
-  const initialHeight = Math.min(1440, Math.max(576, Math.floor(window.innerHeight * 1.35)));
+  const dpr = renderer.getPixelRatio();
+  const initialWidth = Math.min(2560, Math.max(512, Math.floor(window.innerWidth * dpr)));
+  const initialHeight = Math.min(1440, Math.max(288, Math.floor(window.innerHeight * dpr)));
 
   const renderTarget = new THREE.WebGLRenderTarget(initialWidth, initialHeight, {
     type: THREE.HalfFloatType,
@@ -259,13 +278,16 @@ export function createMirrorWater(
   const view = new THREE.Vector3();
   const target = new THREE.Vector3();
   const q = new THREE.Vector4();
+  const camRight = new THREE.Vector3();
+  const camUp = new THREE.Vector3();
+  const camFwd = new THREE.Vector3();
   const reflectionCamera = new THREE.PerspectiveCamera();
 
   const ripples: THREE.Vector4[] = Array.from(
     { length: MAX_RIPPLES },
     () => new THREE.Vector4(0, 0, -100, 0)
   );
-  let rippleCursor = 0;
+  let activeRippleCount = 0;
 
   const fallbackTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
   fallbackTex.needsUpdate = true;
@@ -283,6 +305,7 @@ export function createMirrorWater(
       uSunDir: { value: SUN_DIR.clone() },
       uCameraPos: { value: new THREE.Vector3() },
       uRipples: { value: ripples },
+      uRippleCount: { value: 0 },
     },
   });
 
@@ -305,8 +328,22 @@ export function createMirrorWater(
   let ambientSpotIdx = 0;
 
   function addRipple(x: number, z: number, intensity = 1.0) {
-    ripples[rippleCursor].set(x, z, mat.uniforms.uTime.value, intensity);
-    rippleCursor = (rippleCursor + 1) % MAX_RIPPLES;
+    const nowTime = mat.uniforms.uTime.value;
+    if (activeRippleCount < MAX_RIPPLES) {
+      ripples[activeRippleCount].set(x, z, nowTime, intensity);
+      activeRippleCount++;
+    } else {
+      let oldestIdx = 0;
+      let oldestTime = ripples[0].z;
+      for (let i = 1; i < MAX_RIPPLES; i++) {
+        if (ripples[i].z < oldestTime) {
+          oldestTime = ripples[i].z;
+          oldestIdx = i;
+        }
+      }
+      ripples[oldestIdx].set(x, z, nowTime, intensity);
+    }
+    mat.uniforms.uRippleCount.value = activeRippleCount;
   }
 
   return {
@@ -318,20 +355,51 @@ export function createMirrorWater(
       mat.uniforms.uHasHeightMap.value = 1.0;
     },
     setSize(width: number, height: number) {
-      const rw = Math.min(2560, Math.max(1024, Math.floor(width * 1.35)));
-      const rh = Math.min(1440, Math.max(576, Math.floor(height * 1.35)));
+      const pr = renderer.getPixelRatio();
+      const rw = Math.min(2560, Math.max(512, Math.floor(width * pr)));
+      const rh = Math.min(1440, Math.max(288, Math.floor(height * pr)));
       renderTarget.setSize(rw, rh);
     },
     update(time: number, camera: THREE.Camera) {
+      mesh.position.set(camera.position.x, WATER_Y, camera.position.z);
+      mesh.updateMatrixWorld();
+
       mat.uniforms.uTime.value = time;
       mat.uniforms.uCameraPos.value.copy(camera.position);
 
+      let write = 0;
+      for (let i = 0; i < activeRippleCount; i++) {
+        const rp = ripples[i];
+        const age = time - rp.z;
+        if (rp.w > 0.001 && age >= 0 && age <= 6.5) {
+          if (write !== i) {
+            ripples[write].copy(rp);
+          }
+          write++;
+        }
+      }
+      for (let i = write; i < activeRippleCount; i++) {
+        ripples[i].set(0, 0, -100, 0);
+      }
+      activeRippleCount = write;
+      mat.uniforms.uRippleCount.value = activeRippleCount;
+
       if (time >= nextAmbientRippleTime) {
-        const spot = ambientSpots[ambientSpotIdx % ambientSpots.length];
+        if (Math.hypot(camera.position.x, camera.position.z) > 45) {
+          const ang = (ambientSpotIdx * 2.39996 + time * 0.17) % (Math.PI * 2);
+          const dist = 6.0 + (ambientSpotIdx % 4) * 3.5;
+          addRipple(
+            camera.position.x + Math.cos(ang) * dist,
+            camera.position.z + Math.sin(ang) * dist,
+            0.72
+          );
+        } else {
+          const spot = ambientSpots[ambientSpotIdx % ambientSpots.length];
+          const jitterX = Math.sin(time * 3.1) * 0.9;
+          const jitterZ = Math.cos(time * 2.7) * 0.9;
+          addRipple(spot[0] + jitterX, spot[1] + jitterZ, 0.72);
+        }
         ambientSpotIdx++;
-        const jitterX = Math.sin(time * 3.1) * 0.9;
-        const jitterZ = Math.cos(time * 2.7) * 0.9;
-        addRipple(spot[0] + jitterX, spot[1] + jitterZ, 0.72);
         nextAmbientRippleTime = time + 1.85 + (ambientSpotIdx % 3) * 0.75;
       }
     },
@@ -340,11 +408,22 @@ export function createMirrorWater(
       s: THREE.Scene,
       camera: THREE.PerspectiveCamera
     ) {
+      mesh.position.set(camera.position.x, WATER_Y, camera.position.z);
       mesh.updateMatrixWorld();
       camera.updateMatrixWorld();
 
       reflectorWorldPosition.setFromMatrixPosition(mesh.matrixWorld);
       cameraWorldPosition.setFromMatrixPosition(camera.matrixWorld);
+
+      if (cameraWorldPosition.y > reflectorWorldPosition.y + 0.02) {
+        camera.matrixWorld.extractBasis(camRight, camUp, camFwd);
+        camFwd.negate();
+        const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+        const tanH = tanV * camera.aspect;
+        const minRayY = camFwd.y - Math.abs(camUp.y) * tanV - Math.abs(camRight.y) * tanH;
+        if (minRayY > 0.015) return;
+      }
+
       rotationMatrix.extractRotation(mesh.matrixWorld);
 
       normal.set(0, 0, 1).applyMatrix4(rotationMatrix);

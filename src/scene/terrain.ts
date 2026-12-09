@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   BIOLUM_GLOW_SPOTS,
   SATELLITE_ISLETS,
@@ -19,7 +19,13 @@ export interface RockCollider {
   radius: number;
   topY: number;
   baseY?: number;
-  kind?: 'plate' | 'crag' | 'monolith' | 'column' | 'crystal';
+  kind?: 'plate' | 'crag' | 'monolith' | 'column' | 'crystal' | 'ruin';
+  halfW?: number;
+  halfD?: number;
+  axX?: number;
+  axZ?: number;
+  azX?: number;
+  azZ?: number;
 }
 
 export interface CoralAnchor {
@@ -46,12 +52,11 @@ export interface TerrainSystem {
     texture: THREE.DataTexture;
     halfExtent: number;
   };
-  update: (
-    time: number,
-    camera: THREE.Camera,
+  setCrystalPositions: (
     coralPositions: THREE.Vector3[],
     amethystPositions?: THREE.Vector3[]
   ) => void;
+  update: (time: number, camera: THREE.Camera) => void;
   dispose: () => void;
 }
 
@@ -123,11 +128,17 @@ void main() {
   vec3 biolum = vec3(0.0);
   for (int i = 0; i < ${MAX_CORALS}; i++) {
     if (float(i) < uCoralCount) {
-      float dc = length(uCoralPos[i] - vWorldPos);
-      biolum += vec3(0.06, 0.24, 0.96) * exp(-dc * 0.42) * 0.72;
+      vec3 dVec = uCoralPos[i] - vWorldPos;
+      float dc2 = dot(dVec, dVec);
+      if (dc2 < 324.0) {
+        biolum += vec3(0.06, 0.24, 0.96) * exp(-sqrt(dc2) * 0.42) * 0.72;
+      }
     }
-    float ds = length(uBiolumPos[i].xz - vWorldPos.xz);
-    biolum += vec3(0.05, 0.22, 0.90) * exp(-ds * 0.45) * 0.46;
+    vec2 dsVec = uBiolumPos[i].xz - vWorldPos.xz;
+    float ds2 = dot(dsVec, dsVec);
+    if (ds2 < 324.0) {
+      biolum += vec3(0.05, 0.22, 0.90) * exp(-sqrt(ds2) * 0.45) * 0.46;
+    }
   }
 
   vec3 col = albedo * (skyAmb + sunLight) + vec3(0.92, 0.62, 0.42) * spec + biolum;
@@ -177,42 +188,50 @@ void main() {
   vec3 L = normalize(uSunDir);
 
   // World-space triplanar blend weights
-  vec3 blendW = pow(max(abs(N0), vec3(1e-4)), vec3(4.0));
+  vec3 n2 = abs(N0);
+  n2 *= n2;
+  vec3 blendW = n2 * n2;
   blendW /= max(blendW.x + blendW.y + blendW.z, 1e-4);
 
   // Two-scale triplanar sampling (macro strata fractures + fine volcanic basalt grain)
   float s1 = 0.42;
   float s2 = 1.35;
 
-  vec2 uvYZ1 = vWorldPos.zy * s1;
-  vec2 uvXZ1 = vWorldPos.xz * s1;
-  vec2 uvXY1 = vWorldPos.xy * s1;
+  vec4 det1 = vec4(0.0);
+  vec4 det2 = vec4(0.0);
+  vec3 nPerturb1 = vec3(0.0);
+  vec3 nPerturb2 = vec3(0.0);
 
-  vec2 uvYZ2 = vWorldPos.zy * s2;
-  vec2 uvXZ2 = vWorldPos.xz * s2;
-  vec2 uvXY2 = vWorldPos.xy * s2;
-
-  vec4 det1 = texture2D(tRockDetail, uvYZ1) * blendW.x
-            + texture2D(tRockDetail, uvXZ1) * blendW.y
-            + texture2D(tRockDetail, uvXY1) * blendW.z;
-  vec4 det2 = texture2D(tRockDetail, uvYZ2) * blendW.x
-            + texture2D(tRockDetail, uvXZ2) * blendW.y
-            + texture2D(tRockDetail, uvXY2) * blendW.z;
-
-  vec3 tYZ1 = texture2D(tRockNormal, uvYZ1).xyz * 2.0 - 1.0;
-  vec3 tXZ1 = texture2D(tRockNormal, uvXZ1).xyz * 2.0 - 1.0;
-  vec3 tXY1 = texture2D(tRockNormal, uvXY1).xyz * 2.0 - 1.0;
-
-  vec3 tYZ2 = texture2D(tRockNormal, uvYZ2).xyz * 2.0 - 1.0;
-  vec3 tXZ2 = texture2D(tRockNormal, uvXZ2).xyz * 2.0 - 1.0;
-  vec3 tXY2 = texture2D(tRockNormal, uvXY2).xyz * 2.0 - 1.0;
-
-  vec3 nPerturb1 = vec3(0.0, tYZ1.y, tYZ1.x) * blendW.x
-                 + vec3(tXZ1.x, 0.0, tXZ1.y) * blendW.y
-                 + vec3(tXY1.x, tXY1.y, 0.0) * blendW.z;
-  vec3 nPerturb2 = vec3(0.0, tYZ2.y, tYZ2.x) * blendW.x
-                 + vec3(tXZ2.x, 0.0, tXZ2.y) * blendW.y
-                 + vec3(tXY2.x, tXY2.y, 0.0) * blendW.z;
+  if (blendW.x > 0.005) {
+    vec2 uvYZ1 = vWorldPos.zy * s1;
+    vec2 uvYZ2 = vWorldPos.zy * s2;
+    det1 += texture2D(tRockDetail, uvYZ1) * blendW.x;
+    det2 += texture2D(tRockDetail, uvYZ2) * blendW.x;
+    vec3 tYZ1 = texture2D(tRockNormal, uvYZ1).xyz * 2.0 - 1.0;
+    vec3 tYZ2 = texture2D(tRockNormal, uvYZ2).xyz * 2.0 - 1.0;
+    nPerturb1 += vec3(0.0, tYZ1.y, tYZ1.x) * blendW.x;
+    nPerturb2 += vec3(0.0, tYZ2.y, tYZ2.x) * blendW.x;
+  }
+  if (blendW.y > 0.005) {
+    vec2 uvXZ1 = vWorldPos.xz * s1;
+    vec2 uvXZ2 = vWorldPos.xz * s2;
+    det1 += texture2D(tRockDetail, uvXZ1) * blendW.y;
+    det2 += texture2D(tRockDetail, uvXZ2) * blendW.y;
+    vec3 tXZ1 = texture2D(tRockNormal, uvXZ1).xyz * 2.0 - 1.0;
+    vec3 tXZ2 = texture2D(tRockNormal, uvXZ2).xyz * 2.0 - 1.0;
+    nPerturb1 += vec3(tXZ1.x, 0.0, tXZ1.y) * blendW.y;
+    nPerturb2 += vec3(tXZ2.x, 0.0, tXZ2.y) * blendW.y;
+  }
+  if (blendW.z > 0.005) {
+    vec2 uvXY1 = vWorldPos.xy * s1;
+    vec2 uvXY2 = vWorldPos.xy * s2;
+    det1 += texture2D(tRockDetail, uvXY1) * blendW.z;
+    det2 += texture2D(tRockDetail, uvXY2) * blendW.z;
+    vec3 tXY1 = texture2D(tRockNormal, uvXY1).xyz * 2.0 - 1.0;
+    vec3 tXY2 = texture2D(tRockNormal, uvXY2).xyz * 2.0 - 1.0;
+    nPerturb1 += vec3(tXY1.x, tXY1.y, 0.0) * blendW.z;
+    nPerturb2 += vec3(tXY2.x, tXY2.y, 0.0) * blendW.z;
+  }
 
   vec3 N = normalize(N0 + nPerturb1 * 0.42 + nPerturb2 * 0.26);
 
@@ -259,7 +278,9 @@ void main() {
   for (int i = 0; i < ${MAX_CORALS}; i++) {
     if (float(i) >= uCoralCount) break;
     vec3 delta = uCoralPos[i] - vWorldPos;
-    float d = length(delta);
+    float d2 = dot(delta, delta);
+    if (d2 > 324.0) continue;
+    float d = sqrt(d2);
     float atten = exp(-d * 0.45);
     float facing = max(dot(N, normalize(delta + vec3(0.0, 0.25, 0.0))), 0.10);
     crystalBounce += vec3(0.06, 0.26, 1.08) * atten * facing * 0.82 * creviceAO;
@@ -269,7 +290,9 @@ void main() {
   for (int i = 0; i < ${MAX_AMETHYST}; i++) {
     if (float(i) >= uAmethystCount) break;
     vec3 delta = uAmethystPos[i] - vWorldPos;
-    float d = length(delta);
+    float d2 = dot(delta, delta);
+    if (d2 > 49.0) continue;
+    float d = sqrt(d2);
     float atten = exp(-d * 1.25);
     float facing = max(dot(N, normalize(delta + vec3(0.0, 0.12, 0.0))), 0.12);
     crystalBounce += vec3(0.28, 0.14, 0.85) * atten * facing * 0.42;
@@ -787,17 +810,35 @@ export function createTerrainAndRocks(
     }
   }
 
+  const rockBuckets = new Map<string, THREE.BufferGeometry[]>();
+  const addRockChunk = (x: number, z: number, bakedGeo: THREE.BufferGeometry) => {
+    const key =
+      Math.abs(x) < 30 && Math.abs(z) < 26
+        ? `main_${x >= 0 ? 'p' : 'n'}${z >= 0 ? 'p' : 'n'}`
+        : `cell_${Math.floor(x / 36)}_${Math.floor(z / 36)}`;
+    let bucket = rockBuckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      rockBuckets.set(key, bucket);
+    }
+    bucket.push(bakedGeo);
+  };
+
   for (let i = 0; i < plateSpecs.length; i++) {
     const spec = plateSpecs[i];
     const groundY = getTerrainHeight(spec.x, spec.z);
     const pGeo = createTabularBasaltPlateGeometry(900 + i * 19, spec.rx, spec.th, spec.rz);
-    rockGeometries.push(pGeo);
 
     const mesh = new THREE.Mesh(pGeo, rockMat);
     const baseY = Math.max(groundY, -0.08) + (spec.yOff ?? 0);
     mesh.position.set(spec.x, baseY, spec.z);
     mesh.rotation.y = spec.rotY;
-    group.add(mesh);
+    mesh.updateMatrixWorld(true);
+
+    const baked = pGeo.index ? pGeo.toNonIndexed() : pGeo.clone();
+    pGeo.dispose();
+    baked.applyMatrix4(mesh.matrixWorld);
+    addRockChunk(spec.x, spec.z, baked);
 
     const topY = baseY + spec.th;
     rockColliders.push({
@@ -1186,14 +1227,12 @@ export function createTerrainAndRocks(
     }
 
     const cGeo = createChiseledCragGeometry(2400 + i * 23, spec.sx, spec.sy, spec.sz);
-    rockGeometries.push(cGeo);
 
     const mesh = new THREE.Mesh(cGeo, rockMat);
     const posY = Math.max(groundY, -0.15) + (spec.yOff ?? 0);
     mesh.position.set(spec.x, posY, spec.z);
     mesh.rotation.set(spec.tiltX ?? 0, spec.rotY, spec.tiltZ ?? 0);
     mesh.updateMatrixWorld(true);
-    group.add(mesh);
 
     const cPosAttr = cGeo.attributes.position;
     bestPeak.set(spec.x, posY, spec.z);
@@ -1268,6 +1307,23 @@ export function createTerrainAndRocks(
         });
       }
     }
+
+    const baked = cGeo.index ? cGeo.toNonIndexed() : cGeo.clone();
+    cGeo.dispose();
+    baked.applyMatrix4(mesh.matrixWorld);
+    addRockChunk(spec.x, spec.z, baked);
+  }
+
+  for (const [key, list] of rockBuckets) {
+    const merged = mergeGeometries(list, false);
+    for (const b of list) b.dispose();
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    rockGeometries.push(merged);
+    const chunkMesh = new THREE.Mesh(merged, rockMat);
+    chunkMesh.name = `BasaltRockChunk_${key}`;
+    chunkMesh.frustumCulled = true;
+    group.add(chunkMesh);
   }
 
   scene.add(group);
@@ -1275,66 +1331,125 @@ export function createTerrainAndRocks(
   function bakeHeightMap(coralPositions: THREE.Vector3[]) {
     const size = 1024;
     const halfExtent = 140;
-    const data = new Uint8Array(size * size * 4);
+    const totalPixels = size * size;
+    const hBuf = new Float32Array(totalPixels).fill(-0.58);
+    const gBuf = new Float32Array(totalPixels);
+    const aoBuf = new Float32Array(totalPixels);
 
-    for (let iy = 0; iy < size; iy++) {
-      const v = iy / (size - 1);
-      const wz = (v - 0.5) * halfExtent * 2;
-      for (let ix = 0; ix < size; ix++) {
-        const u = ix / (size - 1);
-        const wx = (u - 0.5) * halfExtent * 2;
+    const worldToGrid = (minW: number, maxW: number): [number, number] => {
+      const iMin = Math.max(0, Math.floor((minW / (halfExtent * 2) + 0.5) * (size - 1)));
+      const iMax = Math.min(size - 1, Math.ceil((maxW / (halfExtent * 2) + 0.5) * (size - 1)));
+      return [iMin, iMax];
+    };
 
-        let h = getMainIsletHeight(wx, wz);
-        for (let k = 0; k < SATELLITE_ISLETS.length; k++) {
-          const sh = getSatelliteIsletHeight(wx, wz, SATELLITE_ISLETS[k]);
-          if (sh > h) h = sh;
+    const [mxMin, mxMax] = worldToGrid(-42, 42);
+    const [mzMin, mzMax] = worldToGrid(-36, 36);
+    for (let iy = mzMin; iy <= mzMax; iy++) {
+      const wz = (iy / (size - 1) - 0.5) * halfExtent * 2;
+      const row = iy * size;
+      for (let ix = mxMin; ix <= mxMax; ix++) {
+        const wx = (ix / (size - 1) - 0.5) * halfExtent * 2;
+        hBuf[row + ix] = getMainIsletHeight(wx, wz);
+      }
+    }
+
+    for (let k = 0; k < SATELLITE_ISLETS.length; k++) {
+      const islet = SATELLITE_ISLETS[k];
+      const ext = islet.radius * 1.48;
+      const [xMin, xMax] = worldToGrid(islet.x - ext, islet.x + ext);
+      const [zMin, zMax] = worldToGrid(islet.z - ext, islet.z + ext);
+      for (let iy = zMin; iy <= zMax; iy++) {
+        const wz = (iy / (size - 1) - 0.5) * halfExtent * 2;
+        const row = iy * size;
+        for (let ix = xMin; ix <= xMax; ix++) {
+          const wx = (ix / (size - 1) - 0.5) * halfExtent * 2;
+          const sh = getSatelliteIsletHeight(wx, wz, islet);
+          if (sh > hBuf[row + ix]) hBuf[row + ix] = sh;
         }
+      }
+    }
 
-        let rockEdgeProx = 0;
-        for (let r = 0; r < rockColliders.length; r++) {
-          const rc = rockColliders[r];
+    for (let r = 0; r < rockColliders.length; r++) {
+      const rc = rockColliders[r];
+      const rad = rc.radius;
+      const aoRad = rad * 1.35;
+      const aoRadSq = aoRad * aoRad;
+      const [xMin, xMax] = worldToGrid(rc.x - aoRad, rc.x + aoRad);
+      const [zMin, zMax] = worldToGrid(rc.z - aoRad, rc.z + aoRad);
+      for (let iy = zMin; iy <= zMax; iy++) {
+        const wz = (iy / (size - 1) - 0.5) * halfExtent * 2;
+        const dz = wz - rc.z;
+        const dz2 = dz * dz;
+        const row = iy * size;
+        for (let ix = xMin; ix <= xMax; ix++) {
+          const wx = (ix / (size - 1) - 0.5) * halfExtent * 2;
           const dx = wx - rc.x;
-          const dz = wz - rc.z;
-          const d2 = dx * dx + dz * dz;
-          const rad = rc.radius;
-          const aoRad = rad * 1.35;
-          if (d2 < aoRad * aoRad) {
-            const d = Math.sqrt(d2);
-            if (d < rad) {
-              const f = 1.0 - d / rad;
-              const rockH = rc.topY * Math.min(1.0, 0.25 + f * 1.15);
-              if (rockH > h) h = rockH;
-              rockEdgeProx = 1.0;
-            } else {
-              const edgeFade = 1.0 - (d - rad) / (aoRad - rad);
-              if (edgeFade > rockEdgeProx) rockEdgeProx = edgeFade;
-            }
+          const d2 = dx * dx + dz2;
+          if (d2 >= aoRadSq) continue;
+          const d = Math.sqrt(d2);
+          const idx = row + ix;
+          if (d < rad) {
+            const f = 1.0 - d / rad;
+            const rockH = rc.topY * Math.min(1.0, 0.25 + f * 1.15);
+            if (rockH > hBuf[idx]) hBuf[idx] = rockH;
+            aoBuf[idx] = 1.0;
+          } else {
+            const edgeFade = 1.0 - (d - rad) / (aoRad - rad);
+            if (edgeFade > aoBuf[idx]) aoBuf[idx] = edgeFade;
           }
         }
-
-        let glowProx = 0;
-        for (let c = 0; c < coralPositions.length; c++) {
-          const cp = coralPositions[c];
-          const d = Math.hypot(wx - cp.x, wz - cp.z);
-          glowProx = Math.max(glowProx, Math.exp(-d * 0.34));
-        }
-        for (let b = 0; b < BIOLUM_GLOW_SPOTS.length; b++) {
-          const bp = BIOLUM_GLOW_SPOTS[b];
-          const d = Math.hypot(wx - bp.x, wz - bp.z);
-          glowProx = Math.max(glowProx, Math.exp(-d * 0.26) * 0.90);
-        }
-
-        const packedH = Math.max(0, Math.min(255, Math.round(((h + 1.5) / 4.0) * 255)));
-        const packedG = Math.max(0, Math.min(255, Math.round(glowProx * 255)));
-        // B: Contact-AO factor near rock overhangs (0.58 right against rock edge -> 1.0 in open water)
-        const packedAO = Math.max(0, Math.min(255, Math.round((1.0 - rockEdgeProx * 0.42) * 255)));
-
-        const idx = (iy * size + ix) * 4;
-        data[idx] = packedH;
-        data[idx + 1] = packedG;
-        data[idx + 2] = packedAO;
-        data[idx + 3] = 255;
       }
+    }
+
+    for (let c = 0; c < coralPositions.length; c++) {
+      const cp = coralPositions[c];
+      const [xMin, xMax] = worldToGrid(cp.x - 18.5, cp.x + 18.5);
+      const [zMin, zMax] = worldToGrid(cp.z - 18.5, cp.z + 18.5);
+      for (let iy = zMin; iy <= zMax; iy++) {
+        const wz = (iy / (size - 1) - 0.5) * halfExtent * 2;
+        const dz = wz - cp.z;
+        const dz2 = dz * dz;
+        const row = iy * size;
+        for (let ix = xMin; ix <= xMax; ix++) {
+          const wx = (ix / (size - 1) - 0.5) * halfExtent * 2;
+          const dx = wx - cp.x;
+          const d2 = dx * dx + dz2;
+          if (d2 > 342.25) continue;
+          const g = Math.exp(-Math.sqrt(d2) * 0.34);
+          const idx = row + ix;
+          if (g > gBuf[idx]) gBuf[idx] = g;
+        }
+      }
+    }
+
+    for (let b = 0; b < BIOLUM_GLOW_SPOTS.length; b++) {
+      const bp = BIOLUM_GLOW_SPOTS[b];
+      const [xMin, xMax] = worldToGrid(bp.x - 24.0, bp.x + 24.0);
+      const [zMin, zMax] = worldToGrid(bp.z - 24.0, bp.z + 24.0);
+      for (let iy = zMin; iy <= zMax; iy++) {
+        const wz = (iy / (size - 1) - 0.5) * halfExtent * 2;
+        const dz = wz - bp.z;
+        const dz2 = dz * dz;
+        const row = iy * size;
+        for (let ix = xMin; ix <= xMax; ix++) {
+          const wx = (ix / (size - 1) - 0.5) * halfExtent * 2;
+          const dx = wx - bp.x;
+          const d2 = dx * dx + dz2;
+          if (d2 > 576.0) continue;
+          const g = Math.exp(-Math.sqrt(d2) * 0.26) * 0.90;
+          const idx = row + ix;
+          if (g > gBuf[idx]) gBuf[idx] = g;
+        }
+      }
+    }
+
+    const data = new Uint8Array(totalPixels * 4);
+    for (let i = 0; i < totalPixels; i++) {
+      const idx = i * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round(((hBuf[i] + 1.5) / 4.0) * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round(gBuf[i] * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round((1.0 - aoBuf[i] * 0.42) * 255)));
+      data[idx + 3] = 255;
     }
 
     const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
@@ -1353,17 +1468,10 @@ export function createTerrainAndRocks(
     coralAnchors,
     amethystAnchors,
     bakeHeightMap,
-    update(
-      time: number,
-      camera: THREE.Camera,
+    setCrystalPositions(
       coralPositions: THREE.Vector3[],
       amethystPositions: THREE.Vector3[] = []
     ) {
-      terrainMat.uniforms.uTime.value = time;
-      terrainMat.uniforms.uCameraPos.value.copy(camera.position);
-      rockMat.uniforms.uTime.value = time;
-      rockMat.uniforms.uCameraPos.value.copy(camera.position);
-
       const cCount = Math.min(coralPositions.length, MAX_CORALS);
       terrainMat.uniforms.uCoralCount.value = cCount;
       rockMat.uniforms.uCoralCount.value = cCount;
@@ -1376,6 +1484,12 @@ export function createTerrainAndRocks(
       for (let i = 0; i < aCount; i++) {
         amethystUniformArray[i].copy(amethystPositions[i]);
       }
+    },
+    update(time: number, camera: THREE.Camera) {
+      terrainMat.uniforms.uTime.value = time;
+      terrainMat.uniforms.uCameraPos.value.copy(camera.position);
+      rockMat.uniforms.uTime.value = time;
+      rockMat.uniforms.uCameraPos.value.copy(camera.position);
     },
     dispose() {
       mainGeo.dispose();

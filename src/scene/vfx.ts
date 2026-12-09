@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BIOLUM_GLOW_SPOTS, SUN_DIR, seededRandom } from './config';
+import { BIOLUM_GLOW_SPOTS, SUN_DIR, WATER_Y, getTerrainHeight, seededRandom } from './config';
 import { SKY_HORIZON_GLSL } from './sky';
 
 export interface VFXSystem {
@@ -459,6 +459,163 @@ void main() {
 }
 `;
 
+const COMPANION_BUTTERFLY_VERTEX_SHADER = /* glsl */ `
+attribute float aWingSide;
+attribute float aFlex;
+attribute float aPart;
+
+uniform float uFlapAngle;
+uniform float uFlapVel;
+
+varying vec2 vUv;
+varying float vFlex;
+varying float vPart;
+varying float vWingSide;
+varying vec3 vWorldPos;
+
+void main() {
+  vUv = uv;
+  vFlex = aFlex;
+  vPart = aPart;
+  vWingSide = aWingSide;
+
+  vec3 p = position;
+  if (abs(aWingSide) > 0.5) {
+    float hingeX = aWingSide * 0.012;
+    float dx = abs(p.x - hingeX);
+    float lag = clamp(-uFlapVel * 0.044, -0.32, 0.32) * (aFlex * aFlex);
+    float theta = uFlapAngle + lag;
+    p.x = hingeX + aWingSide * dx * cos(theta);
+    p.y += dx * sin(theta);
+  } else {
+    p.y -= sin(uFlapAngle) * 0.011;
+  }
+
+  vec4 wp = modelMatrix * vec4(p, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const COMPANION_BUTTERFLY_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+uniform float uTime;
+uniform vec3 uCameraPos;
+uniform vec3 uSunDir;
+
+varying vec2 vUv;
+varying float vFlex;
+varying float vPart;
+varying float vWingSide;
+varying vec3 vWorldPos;
+
+void main() {
+  if (vPart > 2.5) {
+    // Delicate translucent obsidian-cyan antennae
+    gl_FragColor = vec4(vec3(0.28, 0.68, 1.35), 0.85);
+    return;
+  }
+
+  if (vPart < 0.5) {
+    // Sculpted iridescent obsidian-sapphire thorax & abdomen with luminous azure crest
+    float spineGlow = exp(-abs(vUv.x - 0.5) * 8.0) * smoothstep(0.05, 0.75, vUv.y);
+    vec3 bodyCol = mix(vec3(0.016, 0.022, 0.058), vec3(0.38, 0.88, 1.72), spineGlow);
+    gl_FragColor = vec4(bodyCol, 0.98);
+    return;
+  }
+
+  // Wing membrane & swallowtail streamers
+  float radial = clamp(vUv.x, 0.0, 1.0);
+  float chord = clamp(vUv.y, 0.0, 1.0);
+
+  // Luminous radial crystal wing venation
+  float v1 = abs(sin((chord * 6.5 - radial * 2.6) * 3.14159));
+  float v2 = abs(sin((chord * 12.0 + radial * 3.8) * 3.14159));
+  float veins = pow(max(1.0 - v1, 1e-4), 5.0) * 0.75 + pow(max(1.0 - v2, 1e-4), 7.0) * 0.42;
+
+  float rootAura = exp(-radial * 3.4);
+  float outerRim = smoothstep(0.76, 0.98, radial);
+  float shimmer = 0.86 + 0.14 * sin(uTime * 2.2 + radial * 7.0 + chord * 5.0);
+
+  vec3 abyssBorder = vec3(0.014, 0.018, 0.052);
+  vec3 royalSapphire = vec3(0.11, 0.36, 1.28);
+  vec3 prismViolet = vec3(0.34, 0.24, 1.08);
+  vec3 iceCyan = vec3(0.54, 1.02, 1.92);
+
+  vec3 membrane = mix(royalSapphire, prismViolet, smoothstep(0.25, 0.82, 1.0 - chord));
+  membrane = mix(membrane, abyssBorder, outerRim * 0.84);
+  membrane = mix(membrane, iceCyan, clamp(rootAura * 0.82 + veins * (1.0 - outerRim * 0.55) * 0.72, 0.0, 1.0));
+
+  // Delicate starlight ocellus & swallowtail tip glint
+  float eyeSpot = exp(-((radial - 0.58) * (radial - 0.58) * 48.0 + (chord - 0.58) * (chord - 0.58) * 52.0));
+  membrane += vec3(0.45, 0.92, 1.65) * eyeSpot * 0.45;
+  if (vPart > 1.5) {
+    membrane = mix(membrane, vec3(0.42, 0.86, 1.78), smoothstep(0.35, 0.95, radial) * 0.78);
+  }
+
+  // Iridescent twilight Fresnel glint
+  vec3 viewDir = normalize(uCameraPos - vWorldPos);
+  float rimShift = pow(max(1.0 - abs(viewDir.y), 1e-4), 2.2);
+  membrane += vec3(0.16, 0.44, 0.85) * rimShift * 0.14;
+
+  float alpha = mix(0.88, 0.96, clamp(rootAura + veins * 0.5, 0.0, 1.0)) * (1.0 - smoothstep(0.95, 1.0, radial) * 0.28);
+  gl_FragColor = vec4(membrane * shimmer, alpha);
+}
+`;
+
+const COMPANION_TRAIL_VERT = /* glsl */ `
+attribute float aBirth;
+attribute float aSize;
+
+uniform float uTime;
+
+varying float vAlpha;
+varying float vAgeFrac;
+
+void main() {
+  float age = uTime - aBirth;
+  float life = 2.6;
+  if (aBirth < -10.0 || age < 0.0 || age > life) {
+    vAlpha = 0.0;
+    vAgeFrac = 1.0;
+    gl_PointSize = 0.0;
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+
+  float t = age / life;
+  vAgeFrac = t;
+  vAlpha = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.22, 1.0, t));
+
+  vec3 pos = position;
+  pos.y -= age * 0.055;
+  pos.x += sin(aBirth * 11.3 + age * 1.4) * 0.04;
+  pos.z += cos(aBirth * 7.7 + age * 1.2) * 0.04;
+
+  vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+  gl_PointSize = clamp(aSize * (1.0 - t * 0.45) * (36.0 / max(-mvPos.z, 0.5)), 1.0, 7.0);
+  gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+const COMPANION_TRAIL_FRAG = /* glsl */ `
+precision highp float;
+
+varying float vAlpha;
+varying float vAgeFrac;
+
+void main() {
+  if (vAlpha <= 0.005) discard;
+  vec2 p = gl_PointCoord - 0.5;
+  float d = length(p);
+  if (d > 0.5) discard;
+  float core = exp(-d * 9.5) * smoothstep(0.5, 0.06, d);
+  vec3 col = mix(vec3(0.46, 0.96, 1.85), vec3(0.32, 0.46, 1.48), vAgeFrac);
+  gl_FragColor = vec4(col, core * vAlpha * 0.56);
+}
+`;
+
 /**
  * Builds a full-bodied cupped 3D 5-petal star lily using a 3-segment curved grid
  * per petal (base -> wide cupped mid-lobe ±0.44 rad -> tapered recurved tip)
@@ -621,6 +778,194 @@ function buildSculptedButterflyGeometry(): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Builds an ornate, larger (~0.58m wingspan) sculpted Black Shores swallowtail
+ * companion butterfly with segmented thorax/abdomen, antennae, curved multi-segment
+ * forewings, and delicate elongated hindwing swallowtail streamers.
+ */
+function buildHeroCompanionButterflyGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const wingSides: number[] = [];
+  const flexes: number[] = [];
+  const parts: number[] = [];
+  const indices: number[] = [];
+
+  const pushVert = (
+    x: number,
+    y: number,
+    z: number,
+    u: number,
+    v: number,
+    side: number,
+    flex: number,
+    part: number
+  ): number => {
+    const idx = positions.length / 3;
+    positions.push(x, y, z);
+    uvs.push(u, v);
+    wingSides.push(side);
+    flexes.push(flex);
+    parts.push(part);
+    return idx;
+  };
+
+  // 1. Sculpted body tube along Z (head -> thorax -> slender abdomen)
+  const bodyRings: Array<{ z: number; rx: number; ry: number; yOff: number; v: number }> = [
+    { z: 0.112, rx: 0.008, ry: 0.008, yOff: 0.004, v: 1.0 },
+    { z: 0.088, rx: 0.013, ry: 0.012, yOff: 0.005, v: 0.85 },
+    { z: 0.042, rx: 0.016, ry: 0.015, yOff: 0.006, v: 0.65 },
+    { z: -0.015, rx: 0.011, ry: 0.010, yOff: 0.004, v: 0.42 },
+    { z: -0.072, rx: 0.009, ry: 0.009, yOff: 0.002, v: 0.20 },
+    { z: -0.128, rx: 0.004, ry: 0.004, yOff: 0.000, v: 0.0 },
+  ];
+  const bodySegs = 6;
+  const ringIndices: number[][] = [];
+  for (const br of bodyRings) {
+    const r: number[] = [];
+    for (let s = 0; s < bodySegs; s++) {
+      const a = (s / bodySegs) * Math.PI * 2;
+      r.push(
+        pushVert(
+          Math.cos(a) * br.rx,
+          br.yOff + Math.sin(a) * br.ry,
+          br.z,
+          0.5 + Math.cos(a) * 0.45,
+          br.v,
+          0.0,
+          0.0,
+          0.0
+        )
+      );
+    }
+    ringIndices.push(r);
+  }
+  for (let i = 0; i < ringIndices.length - 1; i++) {
+    const r0 = ringIndices[i];
+    const r1 = ringIndices[i + 1];
+    for (let s = 0; s < bodySegs; s++) {
+      const sn = (s + 1) % bodySegs;
+      indices.push(r0[s], r0[sn], r1[sn], r0[s], r1[sn], r1[s]);
+    }
+  }
+
+  // 2. Delicate swept antennae
+  for (const side of [-1, 1]) {
+    const a0 = pushVert(side * 0.004, 0.010, 0.105, 0.0, 0.5, 0.0, 0.0, 3.0);
+    const a1 = pushVert(side * 0.008, 0.012, 0.105, 0.0, 0.5, 0.0, 0.0, 3.0);
+    const a2 = pushVert(side * 0.028, 0.026, 0.155, 0.8, 0.5, 0.0, 0.0, 3.0);
+    const a3 = pushVert(side * 0.044, 0.036, 0.184, 1.0, 0.5, 0.0, 0.0, 3.0);
+    indices.push(a0, a1, a2, a1, a3, a2);
+  }
+
+  // Helper to build one wing surface grid for both right (+1) and left (-1) sides
+  const buildWingPatch = (gridPts: Array<Array<[number, number, number, number, number]>>, partId: number) => {
+    for (const side of [1, -1]) {
+      const idxGrid: number[][] = [];
+      for (let iu = 0; iu < gridPts.length; iu++) {
+        const row: number[] = [];
+        for (let iv = 0; iv < gridPts[iu].length; iv++) {
+          const [px, py, pz, u, v] = gridPts[iu][iv];
+          const flex = Math.max(0, Math.min(1, (px - 0.012) / 0.27));
+          row.push(pushVert(side * px, py, pz, u, v, side, flex, partId));
+        }
+        idxGrid.push(row);
+      }
+      for (let iu = 0; iu < idxGrid.length - 1; iu++) {
+        for (let iv = 0; iv < idxGrid[iu].length - 1; iv++) {
+          const a = idxGrid[iu][iv];
+          const b = idxGrid[iu + 1][iv];
+          const c = idxGrid[iu + 1][iv + 1];
+          const d = idxGrid[iu][iv + 1];
+          if (side > 0) {
+            indices.push(a, b, c, a, c, d);
+          } else {
+            indices.push(a, c, b, a, d, c);
+          }
+        }
+      }
+    }
+  };
+
+  // 3. Curved cambered Forewings (span u: 0..1 -> x up to ~0.29m, 0.58m wingspan)
+  buildWingPatch(
+    [
+      [
+        [0.012, 0.007, 0.072, 0.0, 1.0],
+        [0.012, 0.008, 0.025, 0.0, 0.65],
+        [0.012, 0.005, -0.022, 0.0, 0.32],
+      ],
+      [
+        [0.105, 0.022, 0.132, 0.35, 1.0],
+        [0.102, 0.018, 0.056, 0.35, 0.66],
+        [0.095, 0.008, -0.026, 0.35, 0.30],
+      ],
+      [
+        [0.215, 0.034, 0.175, 0.72, 1.0],
+        [0.218, 0.024, 0.074, 0.72, 0.64],
+        [0.195, 0.010, -0.032, 0.72, 0.26],
+      ],
+      [
+        [0.292, 0.042, 0.186, 1.0, 0.96],
+        [0.285, 0.028, 0.068, 0.98, 0.58],
+        [0.242, 0.012, -0.038, 0.92, 0.22],
+      ],
+    ],
+    1.0
+  );
+
+  // 4. Hindwings with scalloped inner wing & elongated swallowtail ribbon tail
+  buildWingPatch(
+    [
+      [
+        [0.012, 0.004, 0.006, 0.0, 0.45],
+        [0.012, 0.003, -0.046, 0.0, 0.24],
+        [0.012, 0.002, -0.102, 0.0, 0.04],
+      ],
+      [
+        [0.095, 0.004, -0.014, 0.34, 0.45],
+        [0.088, 0.000, -0.072, 0.34, 0.24],
+        [0.076, -0.005, -0.145, 0.38, 0.05],
+      ],
+      [
+        [0.178, 0.002, -0.032, 0.68, 0.42],
+        [0.182, -0.004, -0.096, 0.72, 0.20],
+        [0.148, -0.010, -0.182, 0.76, 0.04],
+      ],
+      [
+        [0.202, -0.002, -0.068, 0.88, 0.35],
+        [0.174, -0.008, -0.146, 0.90, 0.14],
+        [0.125, -0.014, -0.224, 0.94, 0.02],
+      ],
+    ],
+    1.0
+  );
+
+  // Delicate elongated swallowtail tips
+  buildWingPatch(
+    [
+      [
+        [0.118, -0.012, -0.195, 0.60, 0.10],
+        [0.146, -0.011, -0.175, 0.60, 0.20],
+      ],
+      [
+        [0.098, -0.018, -0.268, 1.0, 0.04],
+        [0.112, -0.017, -0.258, 1.0, 0.16],
+      ],
+    ],
+    2.0
+  );
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aWingSide', new THREE.Float32BufferAttribute(wingSides, 1));
+  geo.setAttribute('aFlex', new THREE.Float32BufferAttribute(flexes, 1));
+  geo.setAttribute('aPart', new THREE.Float32BufferAttribute(parts, 1));
   geo.setIndex(indices);
   return geo;
 }
@@ -1020,6 +1365,76 @@ export function createVFX(
   filMesh.instanceMatrix.needsUpdate = true;
   group.add(filMesh);
 
+  // Sculpted slightly larger Hero Companion Butterfly lazily & organically orbiting the player
+  const companionGeo = buildHeroCompanionButterflyGeometry();
+  const companionMat = new THREE.ShaderMaterial({
+    vertexShader: COMPANION_BUTTERFLY_VERTEX_SHADER,
+    fragmentShader: COMPANION_BUTTERFLY_FRAGMENT_SHADER,
+    uniforms: {
+      uTime: { value: 0 },
+      uFlapAngle: { value: 0.25 },
+      uFlapVel: { value: 0 },
+      uSunDir: { value: SUN_DIR.clone() },
+      uCameraPos: { value: new THREE.Vector3() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const companionMesh = new THREE.Mesh(companionGeo, companionMat);
+  companionMesh.name = 'CompanionButterfly';
+  companionMesh.rotation.order = 'YXZ';
+  companionMesh.frustumCulled = false;
+  group.add(companionMesh);
+
+  const trailCount = 44;
+  const trailPositions = new Float32Array(trailCount * 3);
+  const trailBirths = new Float32Array(trailCount).fill(-100);
+  const trailSizes = new Float32Array(trailCount).fill(2.5);
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3));
+  trailGeo.setAttribute('aBirth', new THREE.BufferAttribute(trailBirths, 1));
+  trailGeo.setAttribute('aSize', new THREE.BufferAttribute(trailSizes, 1));
+  const trailMat = new THREE.ShaderMaterial({
+    vertexShader: COMPANION_TRAIL_VERT,
+    fragmentShader: COMPANION_TRAIL_FRAG,
+    uniforms: { uTime: { value: 0 } },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const trailPoints = new THREE.Points(trailGeo, trailMat);
+  trailPoints.frustumCulled = false;
+  group.add(trailPoints);
+
+  const compRand = seededRandom(2026);
+  let compInitialized = false;
+  let lastCompTime = 0;
+  let orbitAngle = 0;
+  let curRadius = 2.75;
+  let targetRadius = 2.85;
+  let curHeight = 0.24;
+  let targetHeight = 0.26;
+  let curAngVel = 0.21;
+  let targetAngVel = 0.22;
+  let nextRetargetTime = 2.6;
+  let nextGlideToggle = 4.2;
+  let isGliding = false;
+  let glideBlend = 0;
+  let flapPhase = 0;
+  let prevFlapAngle = 0.25;
+  let bankRoll = 0;
+  let nextTrailTime = 0;
+  let trailCursor = 0;
+
+  const compAnchor = new THREE.Vector3();
+  const compPos = new THREE.Vector3();
+  const compVel = new THREE.Vector3();
+  const compDesired = new THREE.Vector3();
+  const compFwd = new THREE.Vector3();
+  const compPrevFwd = new THREE.Vector3();
+  const compHorizFwd = new THREE.Vector3();
+
   scene.add(group);
 
   return {
@@ -1032,6 +1447,129 @@ export function createVFX(
       moteMat.uniforms.uTime.value = time;
       mistMat.uniforms.uTime.value = time;
       filMat.uniforms.uTime.value = time;
+
+      const dt = compInitialized ? Math.max(0.001, Math.min(0.05, time - lastCompTime)) : 0.016;
+      lastCompTime = time;
+
+      if (!compInitialized) {
+        compInitialized = true;
+        compAnchor.copy(camera.position);
+        camera.getWorldDirection(compFwd);
+        // Spawn ahead-right in player's field of view so it enters serenely orbiting
+        const lookYaw = Math.atan2(compFwd.x, compFwd.z);
+        orbitAngle = lookYaw - 0.42;
+        const sx = compAnchor.x + Math.sin(orbitAngle) * curRadius;
+        const sz = compAnchor.z + Math.cos(orbitAngle) * curRadius;
+        const minSafeY = Math.max(WATER_Y + 0.45, getTerrainHeight(sx, sz) + 0.45);
+        const sy = Math.max(minSafeY, compAnchor.y + curHeight);
+        compPos.set(sx, sy, sz);
+        compPrevFwd.set(Math.cos(orbitAngle), 0, -Math.sin(orbitAngle));
+        companionMesh.position.copy(compPos);
+        companionMesh.rotation.set(0.05, Math.atan2(compPrevFwd.x, compPrevFwd.z), 0);
+      }
+
+      if (time >= nextRetargetTime) {
+        targetRadius = 2.25 + compRand() * 1.65;
+        targetHeight = -0.22 + compRand() * 1.08;
+        targetAngVel = 0.14 + compRand() * 0.13; // calm unhurried orbital pace
+        nextRetargetTime = time + 3.2 + compRand() * 3.0;
+      }
+
+      if (time >= nextGlideToggle) {
+        isGliding = !isGliding && compRand() < 0.52;
+        nextGlideToggle = time + (isGliding ? 1.1 + compRand() * 0.9 : 2.8 + compRand() * 3.2);
+      }
+
+      // Smoothly follow camera position without snapping
+      const distAnchor = compAnchor.distanceTo(camera.position);
+      const followRate = distAnchor > 8.0 ? 3.8 : 1.55;
+      compAnchor.lerp(camera.position, 1 - Math.exp(-followRate * dt));
+
+      const easeRate = 1 - Math.exp(-0.85 * dt);
+      curRadius += (targetRadius - curRadius) * easeRate;
+      curHeight += (targetHeight - curHeight) * easeRate;
+      curAngVel += (targetAngVel - curAngVel) * easeRate;
+
+      // Subtle organic breeze-wander around overall orbital progression
+      const angMod = curAngVel * (1.0 + 0.24 * Math.sin(time * 0.41 + 1.3) + 0.14 * Math.cos(time * 0.73));
+      orbitAngle += angMod * dt;
+
+      const wanderR = Math.sin(time * 0.47 + 0.8) * 0.32 + Math.cos(time * 0.31) * 0.20;
+      const wanderY = Math.sin(time * 0.63 + 2.1) * 0.18 + Math.cos(time * 0.37) * 0.10;
+      const effR = curRadius + wanderR;
+
+      let tx = compAnchor.x + Math.sin(orbitAngle) * effR + Math.cos(time * 0.29) * 0.24;
+      let tz = compAnchor.z + Math.cos(orbitAngle) * effR + Math.sin(time * 0.34) * 0.24;
+      const floorY = Math.max(WATER_Y + 0.42, getTerrainHeight(tx, tz) + 0.42);
+      let ty = Math.max(floorY, compAnchor.y + curHeight + wanderY);
+
+      // Keep comfortable clearance from camera lens
+      const dxCam = tx - camera.position.x;
+      const dyCam = ty - camera.position.y;
+      const dzCam = tz - camera.position.z;
+      const distCam = Math.hypot(dxCam, dyCam, dzCam);
+      if (distCam < 1.65 && distCam > 1e-4) {
+        const push = (1.65 - distCam) / distCam;
+        tx += dxCam * push;
+        tz += dzCam * push;
+        ty = Math.max(floorY, ty + dyCam * push * 0.45);
+      }
+
+      compDesired.set(tx, ty, tz);
+      const prevX = compPos.x;
+      const prevY = compPos.y;
+      const prevZ = compPos.z;
+      compPos.lerp(compDesired, 1 - Math.exp(-3.2 * dt));
+
+      const instVx = (compPos.x - prevX) / dt;
+      const instVy = (compPos.y - prevY) / dt;
+      const instVz = (compPos.z - prevZ) / dt;
+      compVel.x += (instVx - compVel.x) * (1 - Math.exp(-5.0 * dt));
+      compVel.y += (instVy - compVel.y) * (1 - Math.exp(-5.0 * dt));
+      compVel.z += (instVz - compVel.z) * (1 - Math.exp(-5.0 * dt));
+
+      companionMesh.position.copy(compPos);
+
+      const horizSpeed = Math.hypot(compVel.x, compVel.z);
+      if (horizSpeed > 0.05) {
+        compHorizFwd.set(compVel.x / horizSpeed, 0, compVel.z / horizSpeed);
+        const turnCross = compPrevFwd.z * compHorizFwd.x - compPrevFwd.x * compHorizFwd.z;
+        compPrevFwd.lerp(compHorizFwd, 1 - Math.exp(-6.0 * dt)).normalize();
+
+        const yaw = Math.atan2(compPrevFwd.x, compPrevFwd.z);
+        const pitch = THREE.MathUtils.clamp(Math.atan2(compVel.y, horizSpeed), -0.45, 0.45);
+        const targetRoll = THREE.MathUtils.clamp(-turnCross * 2.2, -0.36, 0.36);
+        bankRoll += (targetRoll - bankRoll) * (1 - Math.exp(-4.5 * dt));
+        companionMesh.rotation.set(-pitch, yaw, bankRoll);
+      }
+
+      // Unhurried graceful wingbeat interspersed with calm glides
+      glideBlend += ((isGliding && compVel.y <= 0.12 ? 1 : 0) - glideBlend) * (1 - Math.exp(-4.0 * dt));
+      const beatRate = 5.4 + Math.max(0, compVel.y) * 1.4;
+      flapPhase += beatRate * (1.0 - glideBlend * 0.85) * dt;
+      const beatWave = Math.sin(flapPhase) * 0.76 + 0.12;
+      const flapAngle = THREE.MathUtils.lerp(beatWave, 0.28, glideBlend);
+      const flapVel = (flapAngle - prevFlapAngle) / dt;
+      prevFlapAngle = flapAngle;
+
+      companionMat.uniforms.uTime.value = time;
+      companionMat.uniforms.uFlapAngle.value = flapAngle;
+      companionMat.uniforms.uFlapVel.value = THREE.MathUtils.clamp(flapVel, -8.0, 8.0);
+      companionMat.uniforms.uCameraPos.value.copy(camera.position);
+
+      trailMat.uniforms.uTime.value = time;
+      if (time >= nextTrailTime) {
+        nextTrailTime = time + 0.068;
+        trailPositions[trailCursor * 3] = compPos.x + (compRand() - 0.5) * 0.06;
+        trailPositions[trailCursor * 3 + 1] = compPos.y + (compRand() - 0.5) * 0.04;
+        trailPositions[trailCursor * 3 + 2] = compPos.z + (compRand() - 0.5) * 0.06;
+        trailBirths[trailCursor] = time;
+        trailSizes[trailCursor] = 2.0 + compRand() * 1.8;
+        trailCursor = (trailCursor + 1) % trailCount;
+        (trailGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        (trailGeo.attributes.aBirth as THREE.BufferAttribute).needsUpdate = true;
+        (trailGeo.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
+      }
     },
     dispose() {
       petalBaseGeo.dispose();
@@ -1046,6 +1584,10 @@ export function createVFX(
       mistMat.dispose();
       filGeo.dispose();
       filMat.dispose();
+      companionGeo.dispose();
+      companionMat.dispose();
+      trailGeo.dispose();
+      trailMat.dispose();
     },
   };
 }

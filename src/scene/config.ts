@@ -195,6 +195,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * and left-hand coral cove.
  */
 export function getMainIsletHeight(x: number, z: number): number {
+  if (x < -42 || x > 42 || z < -36 || z > 36) return -0.58;
   const rx = (x - 0.5) * 0.92 + z * 0.18;
   const rz = (z - 0.5) * 1.12 - x * 0.14;
   const baseDist = Math.hypot(rx / 24.5, rz / 19.5);

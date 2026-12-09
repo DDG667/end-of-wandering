@@ -80,9 +80,17 @@ Before shipping changes, verify in a real headless or desktop/mobile browser:
 
 ---
 
+## 4b. Performance Notes (zero quality loss)
+
+- Tone map/sRGB folded into the grade shader; reflection pass skipped when looking steeply up; reflection RT matched 1:1 to drawing buffer.
+- Static basalt/coral/amethyst/grass merged into frustum-culled spatial chunks; aurora merged into one mesh; landmark rings/shards instanced.
+- `three` split into its own vendor chunk via `manualChunks` in `vite.config.ts`.
+- Island monoliths/columns (`landmarks.ts`) intentionally keep their original look; only the map-edge pillars (`ruins.ts`) were redesigned.
+
+---
+
 ## 5. Potential Future Improvements
 
 - **Higher-Detail Butterfly Wings:** Increase wing geometry subdivision (`buildSculptedButterflyGeometry` in `src/scene/vfx.ts`) for smoother silhouettes at close aerial inspection.
 - **Graphics Quality Tier Selector:** Add optional High / Balanced presets (e.g., scaling grass count, planar reflection target resolution, MSAA samples, and DPR cap) for lower-end mobile GPUs.
-- **Bundle Chunk Splitting:** Configure `build.rollupOptions.output.manualChunks` in `vite.config.ts` to separate `three` (~500+ kB minified) from scene/UI logic for better browser cache reuse across releases.
 - **Optional Time-of-Day / Shooting Star Controls:** Expose subtle interactive sky presets without cluttering the default HUD.

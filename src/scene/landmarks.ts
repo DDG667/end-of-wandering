@@ -59,24 +59,41 @@ void main() {
   vec3 V = normalize(uCameraPos - vWorldPos);
   vec3 L = normalize(uSunDir);
 
-  vec3 blendW = pow(max(abs(N0), vec3(1e-4)), vec3(4.0));
+  vec3 n2 = abs(N0);
+  n2 *= n2;
+  vec3 blendW = n2 * n2;
   blendW /= max(blendW.x + blendW.y + blendW.z, 1e-4);
 
   float s1 = 0.45;
   float s2 = 1.45;
-  vec4 det1 = texture2D(tRockDetail, vWorldPos.zy * s1) * blendW.x
-            + texture2D(tRockDetail, vWorldPos.xz * s1) * blendW.y
-            + texture2D(tRockDetail, vWorldPos.xy * s1) * blendW.z;
-  vec4 det2 = texture2D(tRockDetail, vWorldPos.zy * s2) * blendW.x
-            + texture2D(tRockDetail, vWorldPos.xz * s2) * blendW.y
-            + texture2D(tRockDetail, vWorldPos.xy * s2) * blendW.z;
+  vec4 det1 = vec4(0.0);
+  vec4 det2 = vec4(0.0);
+  vec3 nPerturb = vec3(0.0);
 
-  vec3 tYZ = texture2D(tRockNormal, vWorldPos.zy * 0.95).xyz * 2.0 - 1.0;
-  vec3 tXZ = texture2D(tRockNormal, vWorldPos.xz * 0.95).xyz * 2.0 - 1.0;
-  vec3 tXY = texture2D(tRockNormal, vWorldPos.xy * 0.95).xyz * 2.0 - 1.0;
-  vec3 nPerturb = vec3(0.0, tYZ.y, tYZ.x) * blendW.x
-                + vec3(tXZ.x, 0.0, tXZ.y) * blendW.y
-                + vec3(tXY.x, tXY.y, 0.0) * blendW.z;
+  if (blendW.x > 0.005) {
+    vec2 uvYZ1 = vWorldPos.zy * s1;
+    vec2 uvYZ2 = vWorldPos.zy * s2;
+    det1 += texture2D(tRockDetail, uvYZ1) * blendW.x;
+    det2 += texture2D(tRockDetail, uvYZ2) * blendW.x;
+    vec3 tYZ = texture2D(tRockNormal, vWorldPos.zy * 0.95).xyz * 2.0 - 1.0;
+    nPerturb += vec3(0.0, tYZ.y, tYZ.x) * blendW.x;
+  }
+  if (blendW.y > 0.005) {
+    vec2 uvXZ1 = vWorldPos.xz * s1;
+    vec2 uvXZ2 = vWorldPos.xz * s2;
+    det1 += texture2D(tRockDetail, uvXZ1) * blendW.y;
+    det2 += texture2D(tRockDetail, uvXZ2) * blendW.y;
+    vec3 tXZ = texture2D(tRockNormal, vWorldPos.xz * 0.95).xyz * 2.0 - 1.0;
+    nPerturb += vec3(tXZ.x, 0.0, tXZ.y) * blendW.y;
+  }
+  if (blendW.z > 0.005) {
+    vec2 uvXY1 = vWorldPos.xy * s1;
+    vec2 uvXY2 = vWorldPos.xy * s2;
+    det1 += texture2D(tRockDetail, uvXY1) * blendW.z;
+    det2 += texture2D(tRockDetail, uvXY2) * blendW.z;
+    vec3 tXY = texture2D(tRockNormal, vWorldPos.xy * 0.95).xyz * 2.0 - 1.0;
+    nPerturb += vec3(tXY.x, tXY.y, 0.0) * blendW.z;
+  }
 
   vec3 N = normalize(N0 + nPerturb * 0.36);
 
@@ -163,8 +180,10 @@ void main() {
   vec3 coralBounce = vec3(0.0);
   for (int i = 0; i < ${MAX_CORALS}; i++) {
     if (float(i) >= uCoralCount) break;
-    float d = length(uCoralPos[i] - vWorldPos);
-    coralBounce += vec3(0.06, 0.26, 1.05) * exp(-d * 0.46) * 0.72;
+    vec3 dVec = uCoralPos[i] - vWorldPos;
+    float d2 = dot(dVec, dVec);
+    if (d2 > 324.0) continue;
+    coralBounce += vec3(0.06, 0.26, 1.05) * exp(-sqrt(d2) * 0.46) * 0.72;
   }
 
   vec3 col = base * (skyAmb + vec3(0.84, 0.46, 0.30) * ndotl * 0.34)
@@ -189,9 +208,9 @@ varying float vHeightT;
 
 void main() {
   vHeightT = clamp((position.y + 0.9) / 1.8, 0.0, 1.0);
-  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
-  vNormal = normalize(mat3(modelMatrix) * normal);
+  vNormal = normalize(mat3(modelMatrix) * (mat3(instanceMatrix) * normal));
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -237,11 +256,15 @@ void main() {
 `;
 
 const ASTROLABE_VERTEX_SHADER = /* glsl */ `
+attribute float aSeed;
+
 varying vec2 vUv;
+varying float vSeed;
 
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vSeed = aSeed;
+  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
 }
 `;
 
@@ -249,17 +272,17 @@ const ASTROLABE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
 uniform float uTime;
-uniform float uSeed;
 
 varying vec2 vUv;
+varying float vSeed;
 
 void main() {
   float across = abs(vUv.y - 0.5) * 2.0;
   float coreLine = exp(-(across * across) * 14.0);
   float angle = vUv.x * 6.2831853;
-  float dash = smoothstep(-0.15, 0.55, sin(angle * 12.0 + uTime * 0.9 + uSeed));
+  float dash = smoothstep(-0.15, 0.55, sin(angle * 12.0 + uTime * 0.9 + vSeed));
   float tick = pow(max(sin(angle * 36.0) * 0.5 + 0.5, 1e-4), 8.0) * 0.65;
-  float pulseOrbit = pow(max(sin(angle - uTime * 1.4 + uSeed) * 0.5 + 0.5, 1e-4), 6.0);
+  float pulseOrbit = pow(max(sin(angle - uTime * 1.4 + vSeed) * 0.5 + 0.5, 1e-4), 6.0);
 
   float alpha = coreLine * (0.28 + 0.52 * dash + tick * 0.4 + pulseOrbit * 0.9) * 0.82;
   vec3 col = mix(vec3(0.14, 0.46, 1.32), vec3(0.65, 0.88, 1.85), pulseOrbit * 0.75 + tick * 0.35);
@@ -793,6 +816,7 @@ export function createLandmarks(
   monoGeo.setAttribute('aRuneMask', new THREE.Float32BufferAttribute(monoRuneMask, 1));
   monoGeo.setAttribute('aRuneHeight', new THREE.Float32BufferAttribute(monoRuneHeight, 1));
   monoGeo.setIndex(monoIndices);
+  monoGeo.computeBoundingSphere();
   geometries.push(monoGeo);
 
   const monoMat = new THREE.ShaderMaterial({
@@ -832,12 +856,25 @@ export function createLandmarks(
   const beadGeo = new THREE.SphereGeometry(0.044, 10, 8);
   geometries.push(ringGeoInner, ringGeoOuter, beadGeo);
 
+  const ringMat = new THREE.ShaderMaterial({
+    vertexShader: ASTROLABE_VERTEX_SHADER,
+    fragmentShader: ASTROLABE_FRAGMENT_SHADER,
+    uniforms: { uTime: { value: 0 } },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  materials.push(ringMat);
+
   const beadMat = new THREE.ShaderMaterial({
     vertexShader: /* glsl */ `
       varying vec3 vNormalView;
       void main() {
-        vNormalView = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = instanceMatrix * vec4(position, 1.0);
+        vec3 wn = normalize(mat3(instanceMatrix) * normal);
+        vNormalView = normalize((viewMatrix * modelMatrix * vec4(wn, 0.0)).xyz);
+        gl_Position = projectionMatrix * modelViewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -856,17 +893,6 @@ export function createLandmarks(
   });
   materials.push(beadMat);
 
-  interface ShardInstallation {
-    pivot: THREE.Group;
-    shard: THREE.Mesh;
-    ring1: THREE.Mesh;
-    ring2: THREE.Mesh;
-    beads: THREE.Mesh[];
-    baseY: number;
-    phase: number;
-    ringMats: THREE.ShaderMaterial[];
-  }
-
   const shardSpecs = [
     { pos: [-9.4, 2.7, 1.9], scale: 0.95, phase: 0.4 },
     { pos: [8.8, 2.75, -9.8], scale: 0.98, phase: 2.3 },
@@ -877,61 +903,82 @@ export function createLandmarks(
     { pos: [14.4, 5.7, 47.6], scale: 1.42, phase: 5.0 },
   ];
 
-  const shardInstalls: ShardInstallation[] = [];
-  for (let i = 0; i < shardSpecs.length; i++) {
-    const ss = shardSpecs[i];
-    const pivot = new THREE.Group();
-    pivot.position.set(ss.pos[0], ss.pos[1], ss.pos[2]);
-    pivot.scale.setScalar(ss.scale);
-
-    const shard = new THREE.Mesh(shardGeo, shardMat);
-    pivot.add(shard);
-
-    const ringMat1 = new THREE.ShaderMaterial({
-      vertexShader: ASTROLABE_VERTEX_SHADER,
-      fragmentShader: ASTROLABE_FRAGMENT_SHADER,
-      uniforms: { uTime: { value: 0 }, uSeed: { value: ss.phase } },
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-    const ringMat2 = new THREE.ShaderMaterial({
-      vertexShader: ASTROLABE_VERTEX_SHADER,
-      fragmentShader: ASTROLABE_FRAGMENT_SHADER,
-      uniforms: { uTime: { value: 0 }, uSeed: { value: ss.phase + 2.7 } },
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-    materials.push(ringMat1, ringMat2);
-
-    const ring1 = new THREE.Mesh(ringGeoInner, ringMat1);
-    ring1.rotation.set(0.65, 0.25, 0.35);
-    const ring2 = new THREE.Mesh(ringGeoOuter, ringMat2);
-    ring2.rotation.set(-0.55, 0.42, -0.48);
-    pivot.add(ring1, ring2);
-
-    const beads: THREE.Mesh[] = [];
-    for (let b = 0; b < 4; b++) {
-      const bead = new THREE.Mesh(beadGeo, beadMat);
-      pivot.add(bead);
-      beads.push(bead);
-    }
-
-    group.add(pivot);
-    shardInstalls.push({
-      pivot,
-      shard,
-      ring1,
-      ring2,
-      beads,
-      baseY: ss.pos[1],
-      phase: ss.phase,
-      ringMats: [ringMat1, ringMat2],
-    });
+  const shardCount = shardSpecs.length;
+  const innerSeeds = new Float32Array(shardCount);
+  const outerSeeds = new Float32Array(shardCount);
+  for (let i = 0; i < shardCount; i++) {
+    innerSeeds[i] = shardSpecs[i].phase;
+    outerSeeds[i] = shardSpecs[i].phase + 2.7;
   }
+  ringGeoInner.setAttribute('aSeed', new THREE.InstancedBufferAttribute(innerSeeds, 1));
+  ringGeoOuter.setAttribute('aSeed', new THREE.InstancedBufferAttribute(outerSeeds, 1));
+
+  const shardInstMesh = new THREE.InstancedMesh(shardGeo, shardMat, shardCount);
+  const ringInnerInstMesh = new THREE.InstancedMesh(ringGeoInner, ringMat, shardCount);
+  const ringOuterInstMesh = new THREE.InstancedMesh(ringGeoOuter, ringMat, shardCount);
+  const beadInstMesh = new THREE.InstancedMesh(beadGeo, beadMat, shardCount * 4);
+
+  const pivotDummy = new THREE.Object3D();
+  const childDummy = new THREE.Object3D();
+  const combinedMat = new THREE.Matrix4();
+
+  const updateShardInstances = (time: number) => {
+    for (let i = 0; i < shardCount; i++) {
+      const ss = shardSpecs[i];
+      const py = ss.pos[1] + Math.sin(time * 0.9 + ss.phase) * 0.16;
+      pivotDummy.position.set(ss.pos[0], py, ss.pos[2]);
+      pivotDummy.rotation.set(0, 0, 0);
+      pivotDummy.scale.setScalar(ss.scale);
+      pivotDummy.updateMatrix();
+
+      // Shard
+      childDummy.position.set(0, 0, 0);
+      childDummy.rotation.set(0, time * 0.22 + ss.phase, 0);
+      childDummy.scale.set(1, 1, 1);
+      childDummy.updateMatrix();
+      combinedMat.multiplyMatrices(pivotDummy.matrix, childDummy.matrix);
+      shardInstMesh.setMatrixAt(i, combinedMat);
+
+      // Inner Ring
+      childDummy.rotation.set(0.65, 0.25 + Math.sin(time * 0.35 + ss.phase) * 0.18, 0.35 + time * 0.28);
+      childDummy.updateMatrix();
+      combinedMat.multiplyMatrices(pivotDummy.matrix, childDummy.matrix);
+      ringInnerInstMesh.setMatrixAt(i, combinedMat);
+
+      // Outer Ring
+      childDummy.rotation.set(-0.55 + Math.cos(time * 0.28 + ss.phase) * 0.15, 0.42, -0.48 - time * 0.21);
+      childDummy.updateMatrix();
+      combinedMat.multiplyMatrices(pivotDummy.matrix, childDummy.matrix);
+      ringOuterInstMesh.setMatrixAt(i, combinedMat);
+
+      // 4 Orbiting Beads
+      for (let b = 0; b < 4; b++) {
+        const ang = time * 0.58 + (b / 4) * Math.PI * 2 + ss.phase;
+        const r = 1.14 + (b % 2) * 0.28;
+        childDummy.position.set(
+          Math.cos(ang) * r,
+          Math.sin(ang * 1.5 + ss.phase) * 0.36,
+          Math.sin(ang) * r
+        );
+        childDummy.rotation.set(0, time * 1.4, 0);
+        childDummy.updateMatrix();
+        combinedMat.multiplyMatrices(pivotDummy.matrix, childDummy.matrix);
+        beadInstMesh.setMatrixAt(i * 4 + b, combinedMat);
+      }
+    }
+    shardInstMesh.instanceMatrix.needsUpdate = true;
+    ringInnerInstMesh.instanceMatrix.needsUpdate = true;
+    ringOuterInstMesh.instanceMatrix.needsUpdate = true;
+    beadInstMesh.instanceMatrix.needsUpdate = true;
+  };
+
+  updateShardInstances(0);
+  for (const im of [shardInstMesh, ringInnerInstMesh, ringOuterInstMesh, beadInstMesh]) {
+    im.computeBoundingSphere();
+    if (im.boundingSphere) im.boundingSphere.radius += 3.0;
+    im.frustumCulled = true;
+  }
+  group.add(shardInstMesh, ringInnerInstMesh, ringOuterInstMesh, beadInstMesh);
 
   // 3. Floating Bioluminescent Water Star-Lilies in Open Lagoons
   const lilyGeo = buildFloatingLilyGeometry();
@@ -1043,8 +1090,15 @@ export function createLandmarks(
   lilyGlowGeo.setAttribute('aPhase', phaseAttr);
   lilyMesh.count = lilyIdx;
   lilyMesh.instanceMatrix.needsUpdate = true;
+  lilyMesh.computeBoundingSphere();
+  if (lilyMesh.boundingSphere) lilyMesh.boundingSphere.radius += 1.5;
+  lilyMesh.frustumCulled = true;
+
   lilyGlowMesh.count = lilyIdx;
   lilyGlowMesh.instanceMatrix.needsUpdate = true;
+  lilyGlowMesh.computeBoundingSphere();
+  if (lilyGlowMesh.boundingSphere) lilyGlowMesh.boundingSphere.radius += 1.5;
+  lilyGlowMesh.frustumCulled = true;
   group.add(lilyGlowMesh, lilyMesh);
 
   // 4. Shoreline Volcanic Pebbles along Damp Margins (-0.06m .. +0.22m)
@@ -1141,6 +1195,9 @@ export function createLandmarks(
   }
   pebbleMesh.count = pebIdx;
   pebbleMesh.instanceMatrix.needsUpdate = true;
+  pebbleMesh.computeBoundingSphere();
+  if (pebbleMesh.boundingSphere) pebbleMesh.boundingSphere.radius += 1.5;
+  pebbleMesh.frustumCulled = true;
   group.add(pebbleMesh);
 
   scene.add(group);
@@ -1153,35 +1210,12 @@ export function createLandmarks(
       monoMat.uniforms.uCameraPos.value.copy(camera.position);
       shardMat.uniforms.uTime.value = time;
       shardMat.uniforms.uCameraPos.value.copy(camera.position);
+      ringMat.uniforms.uTime.value = time;
       lilyMat.uniforms.uTime.value = time;
       lilyMat.uniforms.uCameraPos.value.copy(camera.position);
       lilyGlowMat.uniforms.uTime.value = time;
       pebbleMat.uniforms.uCameraPos.value.copy(camera.position);
-
-      for (let i = 0; i < shardInstalls.length; i++) {
-        const si = shardInstalls[i];
-        si.pivot.position.y = si.baseY + Math.sin(time * 0.9 + si.phase) * 0.16;
-        si.shard.rotation.y = time * 0.22 + si.phase;
-        si.ring1.rotation.z = 0.35 + time * 0.28;
-        si.ring1.rotation.y = 0.25 + Math.sin(time * 0.35 + si.phase) * 0.18;
-        si.ring2.rotation.z = -0.48 - time * 0.21;
-        si.ring2.rotation.x = -0.55 + Math.cos(time * 0.28 + si.phase) * 0.15;
-
-        for (let r = 0; r < si.ringMats.length; r++) {
-          si.ringMats[r].uniforms.uTime.value = time;
-        }
-
-        for (let b = 0; b < si.beads.length; b++) {
-          const ang = time * 0.58 + (b / si.beads.length) * Math.PI * 2 + si.phase;
-          const r = 1.14 + (b % 2) * 0.28;
-          si.beads[b].position.set(
-            Math.cos(ang) * r,
-            Math.sin(ang * 1.5 + si.phase) * 0.36,
-            Math.sin(ang) * r
-          );
-          si.beads[b].rotation.y = time * 1.4;
-        }
-      }
+      updateShardInstances(time);
     },
     dispose() {
       for (const g of geometries) g.dispose();

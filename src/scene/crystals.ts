@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AMETHYST_LIGHT_POSITIONS, CORAL_LIGHT_POSITIONS, SUN_DIR, seededRandom } from './config';
 import type { AmethystAnchor, CoralAnchor, RockCollider } from './terrain';
 import { SKY_HORIZON_GLSL } from './sky';
@@ -518,8 +519,6 @@ export function createCoralCrystals(
   const amethystPositions: THREE.Vector3[] = [];
   const crystalColliders: RockCollider[] = [];
   const geometries: THREE.BufferGeometry[] = [];
-  const coralLights: THREE.PointLight[] = [];
-  const amethystLights: THREE.PointLight[] = [];
 
   const coralMat = new THREE.ShaderMaterial({
     vertexShader: CORAL_VERTEX_SHADER,
@@ -543,15 +542,31 @@ export function createCoralCrystals(
     },
   });
 
+  const coralBuckets = new Map<string, THREE.BufferGeometry[]>();
+  const amethystBuckets = new Map<string, THREE.BufferGeometry[]>();
+  const bakeMatrix = new THREE.Matrix4();
+  const unitScale = new THREE.Vector3(1, 1, 1);
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const tmpQuat = new THREE.Quaternion();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+
+  const pushBucket = (map: Map<string, THREE.BufferGeometry[]>, x: number, z: number, geo: THREE.BufferGeometry) => {
+    const key = `${Math.floor(x / 36)}_${Math.floor(z / 36)}`;
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(geo);
+  };
+
   for (let i = 0; i < anchors.length; i++) {
     const anchor = anchors[i];
     const geo = buildStaghornCoralGeometry(anchor.seed, anchor.scale);
-    geometries.push(geo);
-
-    const mesh = new THREE.Mesh(geo, coralMat);
-    mesh.position.copy(anchor.position);
-    mesh.rotation.y = (anchor.seed * 1.37) % (Math.PI * 2);
-    group.add(mesh);
+    tmpQuat.setFromAxisAngle(yAxis, (anchor.seed * 1.37) % (Math.PI * 2));
+    bakeMatrix.compose(anchor.position, tmpQuat, unitScale);
+    geo.applyMatrix4(bakeMatrix);
+    pushBucket(coralBuckets, anchor.position.x, anchor.position.z, geo);
 
     const lightPos = anchor.position.clone().add(new THREE.Vector3(0, 0.55 * anchor.scale, 0));
     coralPositions.push(lightPos);
@@ -574,12 +589,10 @@ export function createCoralCrystals(
   for (let i = 0; i < amethystAnchors.length; i++) {
     const aa = amethystAnchors[i];
     const geo = buildAmethystClusterGeometry(aa.seed, aa.scale);
-    geometries.push(geo);
-
-    const mesh = new THREE.Mesh(geo, amethystMat);
-    mesh.position.copy(aa.position);
-    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), aa.normal);
-    group.add(mesh);
+    tmpQuat.setFromUnitVectors(upVec, aa.normal);
+    bakeMatrix.compose(aa.position, tmpQuat, unitScale);
+    geo.applyMatrix4(bakeMatrix);
+    pushBucket(amethystBuckets, aa.position.x, aa.position.z, geo);
 
     const aLightPos = aa.position.clone().addScaledVector(aa.normal, 0.35 * aa.scale);
     amethystPositions.push(aLightPos);
@@ -598,18 +611,28 @@ export function createCoralCrystals(
     }
   }
 
-  for (let i = 0; i < Math.min(6, CORAL_LIGHT_POSITIONS.length); i++) {
-    const pl = new THREE.PointLight(0x3a7cff, 2.0, 10.5, 1.8);
-    pl.position.copy(CORAL_LIGHT_POSITIONS[i]);
-    group.add(pl);
-    coralLights.push(pl);
+  for (const [key, list] of coralBuckets) {
+    const merged = mergeGeometries(list, false);
+    for (const g of list) g.dispose();
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    geometries.push(merged);
+    const mesh = new THREE.Mesh(merged, coralMat);
+    mesh.name = `CoralClusterChunk_${key}`;
+    mesh.frustumCulled = true;
+    group.add(mesh);
   }
 
-  for (let i = 0; i < AMETHYST_LIGHT_POSITIONS.length; i++) {
-    const pl = new THREE.PointLight(0x7c4dff, 0.95, 4.5, 2.0);
-    pl.position.copy(AMETHYST_LIGHT_POSITIONS[i]);
-    group.add(pl);
-    amethystLights.push(pl);
+  for (const [key, list] of amethystBuckets) {
+    const merged = mergeGeometries(list, false);
+    for (const g of list) g.dispose();
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    geometries.push(merged);
+    const mesh = new THREE.Mesh(merged, amethystMat);
+    mesh.name = `AmethystClusterChunk_${key}`;
+    mesh.frustumCulled = true;
+    group.add(mesh);
   }
 
   scene.add(group);
@@ -624,12 +647,6 @@ export function createCoralCrystals(
       coralMat.uniforms.uCameraPos.value.copy(camera.position);
       amethystMat.uniforms.uTime.value = time;
       amethystMat.uniforms.uCameraPos.value.copy(camera.position);
-      for (let i = 0; i < coralLights.length; i++) {
-        coralLights[i].intensity = 1.85 + 0.32 * Math.sin(time * 1.6 + i * 1.4);
-      }
-      for (let i = 0; i < amethystLights.length; i++) {
-        amethystLights[i].intensity = 0.92 + 0.16 * Math.sin(time * 1.4 + i * 2.1);
-      }
     },
     dispose() {
       for (const g of geometries) g.dispose();

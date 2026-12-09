@@ -23,6 +23,7 @@ const MAX_AMETHYST = 8;
 
 const GRASS_VERTEX_SHADER = /* glsl */ `
 attribute float aTip;
+attribute float aBend;
 attribute float aSeed;
 attribute float aContactAO;
 
@@ -45,7 +46,7 @@ void main() {
   float phase = instWorld.x * 0.38 + instWorld.z * 0.34 + aSeed * 3.1;
   float gust = sin(uTime * 1.40 + phase) * 0.085 + sin(uTime * 2.6 + phase * 1.9) * 0.025;
   float crossGust = cos(uTime * 1.10 + instWorld.z * 0.45 - instWorld.x * 0.32) * 0.040;
-  float bend = pow(max(aTip, 1e-4), 1.55);
+  float bend = aBend;
 
   instWorld.x += gust * bend;
   instWorld.z += crossGust * bend;
@@ -80,6 +81,7 @@ uniform float uCoralCount;
 uniform vec3 uAmethystPos[${MAX_AMETHYST}];
 uniform float uAmethystCount;
 uniform vec3 uBiolumPos[${MAX_CORALS}];
+uniform float uBiolumPulse[${MAX_CORALS}];
 
 varying float vTip;
 varying float vSeed;
@@ -132,25 +134,41 @@ void main() {
   float sunFace = max(dot(normalize(vWorldPos + vec3(0.0, 1.0, 0.0)), L), 0.0);
   vec3 warmGlow = vec3(0.82, 0.48, 0.36) * (backlit * 0.22 + sunFace * 0.07) * smoothstep(0.30, 1.0, vTip) * (0.4 + 0.6 * clumpMask);
   float sheen = smoothstep(0.55, 1.0, vTip) * (0.35 + 0.65 * clumpMask);
-  float dewSpark = pow(max(noise2(vWorldPos.xz * 7.5 + vec2(uTime * 0.35, vSeed * 9.0)), 1e-4), 8.0) * smoothstep(0.72, 1.0, vTip);
+  float dewSpark = 0.0;
+  if (vTip > 0.72) {
+    float dn = max(noise2(vWorldPos.xz * 7.5 + vec2(uTime * 0.35, vSeed * 9.0)), 1e-4);
+    dn *= dn;
+    dn *= dn;
+    dn *= dn;
+    dewSpark = dn * smoothstep(0.72, 1.0, vTip);
+  }
   col += warmGlow + vec3(0.24, 0.28, 0.48) * sheen * 0.14 + vec3(0.62, 0.80, 1.18) * dewSpark * 0.45;
 
   // Concentrated ice-blue / cobalt bioluminescent root-glow pools & crystal bounce (step_67_shot_1)
   float rootFocus = pow(max(1.0 - clamp(vTip, 0.0, 1.0), 1e-4), 1.6);
   for (int i = 0; i < ${MAX_CORALS}; i++) {
     if (float(i) < uCoralCount) {
-      float dc = length(uCoralPos[i] - vWorldPos);
-      col += vec3(0.05, 0.26, 1.02) * exp(-dc * 0.48) * (0.55 + 0.45 * rootFocus);
+      vec3 dVec = uCoralPos[i] - vWorldPos;
+      float dc2 = dot(dVec, dVec);
+      if (dc2 < 256.0) {
+        col += vec3(0.05, 0.26, 1.02) * exp(-sqrt(dc2) * 0.48) * (0.55 + 0.45 * rootFocus);
+      }
     }
-    float db = length(uBiolumPos[i].xz - vWorldPos.xz);
-    float rootGlow = exp(-db * 0.42) * (0.78 + 0.22 * sin(uTime * 1.2 + float(i) * 1.7));
-    col += vec3(0.06, 0.36, 1.24) * rootGlow * (0.32 + 0.95 * rootFocus);
+    vec2 dbVec = uBiolumPos[i].xz - vWorldPos.xz;
+    float db2 = dot(dbVec, dbVec);
+    if (db2 < 324.0) {
+      float rootGlow = exp(-sqrt(db2) * 0.42) * uBiolumPulse[i];
+      col += vec3(0.06, 0.36, 1.24) * rootGlow * (0.32 + 0.95 * rootFocus);
+    }
   }
 
   for (int i = 0; i < ${MAX_AMETHYST}; i++) {
     if (float(i) >= uAmethystCount) break;
-    float da = length(uAmethystPos[i] - vWorldPos);
-    col += vec3(0.26, 0.12, 0.78) * exp(-da * 1.15) * (0.28 + 0.45 * rootFocus);
+    vec3 aVec = uAmethystPos[i] - vWorldPos;
+    float da2 = dot(aVec, aVec);
+    if (da2 < 49.0) {
+      col += vec3(0.26, 0.12, 0.78) * exp(-sqrt(da2) * 1.15) * (0.28 + 0.45 * rootFocus);
+    }
   }
 
   float dist = length(uCameraPos - vWorldPos);
@@ -164,6 +182,7 @@ void main() {
 
 const LAVENDER_VERTEX_SHADER = /* glsl */ `
 attribute float aTip;
+attribute float aBend;
 attribute float aPetalMask;
 
 uniform float uTime;
@@ -179,10 +198,9 @@ void main() {
 
   vec4 instWorld = instanceMatrix * vec4(position, 1.0);
   float phase = instWorld.x * 0.45 + instWorld.z * 0.4;
-  float tipPow = pow(max(aTip, 1e-4), 1.5);
-  float sway = sin(uTime * 1.35 + phase) * 0.055 * tipPow;
+  float sway = sin(uTime * 1.35 + phase) * 0.055 * aBend;
   instWorld.x += sway;
-  instWorld.z += cos(uTime * 1.1 + phase) * 0.032 * tipPow;
+  instWorld.z += cos(uTime * 1.1 + phase) * 0.032 * aBend;
 
   vWorldPos = instWorld.xyz;
   vNormal = normalize(mat3(instanceMatrix) * normal);
@@ -199,6 +217,7 @@ uniform float uTime;
 uniform vec3 uCoralPos[${MAX_CORALS}];
 uniform float uCoralCount;
 uniform vec3 uBiolumPos[${MAX_CORALS}];
+uniform float uBiolumPulse[${MAX_CORALS}];
 
 varying float vTip;
 varying float vPetalMask;
@@ -231,12 +250,17 @@ void main() {
   // Soft bioluminescent cobalt-violet bounce from nearby coral & glow spots
   for (int i = 0; i < ${MAX_CORALS}; i++) {
     if (float(i) < uCoralCount) {
-      float dc = length(uCoralPos[i] - vWorldPos);
-      col += vec3(0.14, 0.28, 0.98) * exp(-dc * 0.55) * 0.42;
+      vec3 dVec = uCoralPos[i] - vWorldPos;
+      float dc2 = dot(dVec, dVec);
+      if (dc2 < 256.0) {
+        col += vec3(0.14, 0.28, 0.98) * exp(-sqrt(dc2) * 0.55) * 0.42;
+      }
     }
-    float db = length(uBiolumPos[i].xz - vWorldPos.xz);
-    float pulse = 0.8 + 0.2 * sin(uTime * 1.2 + float(i));
-    col += vec3(0.18, 0.26, 0.96) * exp(-db * 0.48) * (1.0 - vTip * 0.4) * 0.35 * pulse;
+    vec2 dbVec = uBiolumPos[i].xz - vWorldPos.xz;
+    float db2 = dot(dbVec, dbVec);
+    if (db2 < 324.0) {
+      col += vec3(0.18, 0.26, 0.96) * exp(-sqrt(db2) * 0.48) * (1.0 - vTip * 0.4) * 0.35 * uBiolumPulse[i];
+    }
   }
 
   float dist = length(uCameraPos - vWorldPos);
@@ -313,6 +337,7 @@ function buildSilkyGrassTuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const tips: number[] = [];
+  const bends: number[] = [];
   const seeds: number[] = [];
   const indices: number[] = [];
 
@@ -335,6 +360,7 @@ function buildSilkyGrassTuftGeometry(): THREE.BufferGeometry {
 
     for (let s = 0; s <= segs; s++) {
       const t = s / segs;
+      const bendVal = Math.pow(Math.max(t, 1e-4), 1.55);
       const w = cfg.width * (1.0 - t * 0.88);
       const lean = Math.pow(t, 1.7) * cfg.tilt;
       const cx = cosA * (cfg.offset + lean);
@@ -350,11 +376,13 @@ function buildSilkyGrassTuftGeometry(): THREE.BufferGeometry {
         positions.push(cx + sideX * w, cy, cz + sideZ * w);
         normals.push(nx, ny, nz, nx, ny, nz);
         tips.push(t, t);
+        bends.push(bendVal, bendVal);
         seeds.push(b * 0.25, b * 0.25);
       } else {
         positions.push(cx, cy, cz);
         normals.push(nx, ny, nz);
         tips.push(1.0);
+        bends.push(1.0);
         seeds.push(b * 0.25);
       }
     }
@@ -373,6 +401,7 @@ function buildSilkyGrassTuftGeometry(): THREE.BufferGeometry {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('aTip', new THREE.Float32BufferAttribute(tips, 1));
+  geo.setAttribute('aBend', new THREE.Float32BufferAttribute(bends, 1));
   geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
   geo.setIndex(indices);
   return geo;
@@ -385,6 +414,7 @@ function buildLavenderSpireGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
   const tips: number[] = [];
+  const bends: number[] = [];
   const petalMask: number[] = [];
   const indices: number[] = [];
 
@@ -392,10 +422,12 @@ function buildLavenderSpireGeometry(): THREE.BufferGeometry {
     const p = g.attributes.position;
     const n = g.attributes.normal;
     const base = positions.length / 3;
+    const bendVal = Math.pow(Math.max(tipVal, 1e-4), 1.5);
     for (let i = 0; i < p.count; i++) {
       positions.push(p.getX(i), p.getY(i), p.getZ(i));
       normals.push(n.getX(i), n.getY(i), n.getZ(i));
       tips.push(tipVal);
+      bends.push(bendVal);
       petalMask.push(pMask);
     }
     if (g.index) {
@@ -449,6 +481,7 @@ function buildLavenderSpireGeometry(): THREE.BufferGeometry {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('aTip', new THREE.Float32BufferAttribute(tips, 1));
+  geo.setAttribute('aBend', new THREE.Float32BufferAttribute(bends, 1));
   geo.setAttribute('aPetalMask', new THREE.Float32BufferAttribute(petalMask, 1));
   geo.setIndex(indices);
   return geo;
@@ -579,6 +612,7 @@ function buildStarBlossomGeometry(): THREE.BufferGeometry {
 
 const REED_VERTEX_SHADER = /* glsl */ `
 attribute float aTip;
+attribute float aBend;
 attribute float aPlume;
 attribute float aSeed;
 
@@ -597,7 +631,7 @@ void main() {
 
   vec4 instWorld = instanceMatrix * vec4(position, 1.0);
   float phase = instWorld.x * 0.34 + instWorld.z * 0.30 + aSeed * 4.2;
-  float bend = pow(max(aTip, 1e-4), 1.65);
+  float bend = aBend;
   float swayX = sin(uTime * 1.18 + phase) * 0.14 + sin(uTime * 2.2 + phase * 1.6) * 0.04;
   float swayZ = cos(uTime * 0.95 + phase * 1.2) * 0.09;
 
@@ -658,6 +692,7 @@ void main() {
 function buildCoastalStarReedGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const tips: number[] = [];
+  const bends: number[] = [];
   const plumes: number[] = [];
   const indices: number[] = [];
 
@@ -675,6 +710,7 @@ function buildCoastalStarReedGeometry(): THREE.BufferGeometry {
 
     for (let k = 0; k <= segs; k++) {
       const t = k / segs;
+      const bendVal = Math.pow(Math.max(t, 1e-4), 1.65);
       const arch = t * t * ss.tilt;
       const w = (1.0 - t * 0.85) * 0.009;
       const isPlume = t >= 0.64 ? (t - 0.64) / 0.36 : 0.0;
@@ -689,6 +725,7 @@ function buildCoastalStarReedGeometry(): THREE.BufferGeometry {
       positions.push(lx - sx, t * ss.h, lz - sz);
       positions.push(lx + sx, t * ss.h, lz + sz);
       tips.push(t, t);
+      bends.push(bendVal, bendVal);
       plumes.push(isPlume, isPlume);
     }
 
@@ -701,12 +738,50 @@ function buildCoastalStarReedGeometry(): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('aTip', new THREE.Float32BufferAttribute(tips, 1));
+  geo.setAttribute('aBend', new THREE.Float32BufferAttribute(bends, 1));
   geo.setAttribute('aPlume', new THREE.Float32BufferAttribute(plumes, 1));
   geo.setIndex(indices);
   return geo;
 }
 
-function isInsideRock(x: number, z: number, colliders: RockCollider[], padScale = 0.86): boolean {
+const GRID_CELL = 4.0;
+const GRID_STRIDE = 4096;
+
+function buildRockSpatialGrid(colliders: RockCollider[]): Map<number, RockCollider[]> {
+  const grid = new Map<number, RockCollider[]>();
+  for (let i = 0; i < colliders.length; i++) {
+    const c = colliders[i];
+    const extent = c.radius * 1.45;
+    const x0 = Math.floor((c.x - extent) / GRID_CELL);
+    const x1 = Math.floor((c.x + extent) / GRID_CELL);
+    const z0 = Math.floor((c.z - extent) / GRID_CELL);
+    const z1 = Math.floor((c.z + extent) / GRID_CELL);
+    for (let gz = z0; gz <= z1; gz++) {
+      for (let gx = x0; gx <= x1; gx++) {
+        const key = (gx + 2048) * GRID_STRIDE + (gz + 2048);
+        let list = grid.get(key);
+        if (!list) {
+          list = [];
+          grid.set(key, list);
+        }
+        list.push(c);
+      }
+    }
+  }
+  return grid;
+}
+
+function isInsideRock(
+  x: number,
+  z: number,
+  rockGrid: Map<number, RockCollider[]>,
+  padScale = 0.86
+): boolean {
+  const key =
+    (Math.floor(x / GRID_CELL) + 2048) * GRID_STRIDE +
+    (Math.floor(z / GRID_CELL) + 2048);
+  const colliders = rockGrid.get(key);
+  if (!colliders) return false;
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
     const dx = x - c.x;
@@ -717,14 +792,26 @@ function isInsideRock(x: number, z: number, colliders: RockCollider[], padScale 
   return false;
 }
 
-function computeRockContactAO(x: number, z: number, colliders: RockCollider[]): number {
+function computeRockContactAO(
+  x: number,
+  z: number,
+  rockGrid: Map<number, RockCollider[]>
+): number {
+  const key =
+    (Math.floor(x / GRID_CELL) + 2048) * GRID_STRIDE +
+    (Math.floor(z / GRID_CELL) + 2048);
+  const colliders = rockGrid.get(key);
+  if (!colliders) return 1.0;
   let minFactor = 1.0;
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
-    const d = Math.hypot(x - c.x, z - c.z);
-    const rim = c.radius * 0.86;
     const outer = c.radius * 1.45;
-    if (d < outer) {
+    const dx = x - c.x;
+    const dz = z - c.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < outer * outer) {
+      const d = Math.sqrt(d2);
+      const rim = c.radius * 0.86;
       const t = Math.max(0, Math.min(1, (d - rim) / (outer - rim)));
       const ao = 0.44 + 0.56 * t;
       if (ao < minFactor) minFactor = ao;
@@ -752,6 +839,10 @@ export function createFlora(
     i < BIOLUM_GLOW_SPOTS.length ? BIOLUM_GLOW_SPOTS[i].clone() : new THREE.Vector3()
   );
 
+  const rockGrid = buildRockSpatialGrid(rockColliders);
+  const grassPulseArray = new Float32Array(MAX_CORALS).fill(1.0);
+  const lavenderPulseArray = new Float32Array(MAX_CORALS).fill(1.0);
+
   const grassGeo = buildSilkyGrassTuftGeometry();
   const grassMat = new THREE.ShaderMaterial({
     vertexShader: GRASS_VERTEX_SHADER,
@@ -765,15 +856,51 @@ export function createFlora(
       uAmethystPos: { value: amethystUniformArray },
       uAmethystCount: { value: Math.min(amethystPositions.length, MAX_AMETHYST) },
       uBiolumPos: { value: biolumUniformArray },
+      uBiolumPulse: { value: grassPulseArray },
     },
     side: THREE.DoubleSide,
   });
 
-  const maxGrassCount = 138000;
-  const grassContactAO = new Float32Array(maxGrassCount);
-  const grassMesh = new THREE.InstancedMesh(grassGeo, grassMat, maxGrassCount);
-  grassMesh.frustumCulled = false;
+  interface GrassBucket {
+    matrices: number[];
+    aos: number[];
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+  }
 
+  const grassBuckets = new Map<string, GrassBucket>();
+  const pushGrassInstance = (key: string, x: number, y: number, z: number, mat: THREE.Matrix4, ao: number) => {
+    let bucket = grassBuckets.get(key);
+    if (!bucket) {
+      bucket = {
+        matrices: [],
+        aos: [],
+        minX: x,
+        minY: y,
+        minZ: z,
+        maxX: x,
+        maxY: y,
+        maxZ: z,
+      };
+      grassBuckets.set(key, bucket);
+    } else {
+      if (x < bucket.minX) bucket.minX = x;
+      if (y < bucket.minY) bucket.minY = y;
+      if (z < bucket.minZ) bucket.minZ = z;
+      if (x > bucket.maxX) bucket.maxX = x;
+      if (y > bucket.maxY) bucket.maxY = y;
+      if (z > bucket.maxZ) bucket.maxZ = z;
+    }
+    const elems = mat.elements;
+    for (let e = 0; e < 16; e++) bucket.matrices.push(elems[e]);
+    bucket.aos.push(ao);
+  };
+
+  const maxGrassCount = 138000;
   const rand = seededRandom(7711);
   const dummy = new THREE.Object3D();
   let grassIdx = 0;
@@ -785,20 +912,23 @@ export function createFlora(
     const z = (rand() - 0.5) * 38;
     const h = getMainIsletHeight(x, z);
     if (h < 0.08) continue;
-    if (isInsideRock(x, z, rockColliders)) continue;
+    if (isInsideRock(x, z, rockGrid)) continue;
 
     const driftMask = fbm2D(x * 0.24 + 4.1, z * 0.24 - 2.3, 3) * 0.5 + 0.5;
     const shoreMask = Math.min(1.0, (h - 0.08) / 0.22);
     if (rand() > (0.35 + driftMask * 0.65) * (0.3 + shoreMask * 0.7)) continue;
 
-    dummy.position.set(x, h - 0.015, z);
+    const py = h - 0.015;
+    dummy.position.set(x, py, z);
     dummy.rotation.set((rand() - 0.5) * 0.16, rand() * Math.PI * 2, (rand() - 0.5) * 0.16);
     const scaleXZ = 0.78 + rand() * 0.78;
     const scaleY = (0.72 + rand() * 0.85) * (0.65 + 0.35 * shoreMask);
     dummy.scale.set(scaleXZ, scaleY, scaleXZ);
     dummy.updateMatrix();
-    grassContactAO[grassIdx] = computeRockContactAO(x, z, rockColliders);
-    grassMesh.setMatrixAt(grassIdx++, dummy.matrix);
+    const gx = Math.max(0, Math.min(3, Math.floor((x + 24) / 12)));
+    const gz = Math.max(0, Math.min(3, Math.floor((z + 19) / 9.5)));
+    pushGrassInstance(`main_${gx}_${gz}`, x, py, z, dummy.matrix, computeRockContactAO(x, z, rockGrid));
+    grassIdx++;
   }
 
   for (const islet of SATELLITE_ISLETS) {
@@ -814,22 +944,74 @@ export function createFlora(
       const x = islet.x + Math.cos(ang) * rad;
       const z = islet.z + Math.sin(ang) * rad;
       const h = getSatelliteIsletHeight(x, z, islet);
-      if (h < 0.04 || isInsideRock(x, z, rockColliders, 0.58)) continue;
-      dummy.position.set(x, h - 0.015, z);
+      if (h < 0.04 || isInsideRock(x, z, rockGrid, 0.58)) continue;
+      const py = h - 0.015;
+      dummy.position.set(x, py, z);
       dummy.rotation.set((rand() - 0.5) * 0.15, rand() * Math.PI * 2, (rand() - 0.5) * 0.15);
       const s = 0.8 + rand() * 0.75;
       dummy.scale.set(s, s * 0.95, s);
       dummy.updateMatrix();
-      grassContactAO[grassIdx] = computeRockContactAO(x, z, rockColliders);
-      grassMesh.setMatrixAt(grassIdx++, dummy.matrix);
+      pushGrassInstance(`sat_${islet.seed}`, x, py, z, dummy.matrix, computeRockContactAO(x, z, rockGrid));
+      grassIdx++;
       placed++;
     }
   }
 
-  grassGeo.setAttribute('aContactAO', new THREE.InstancedBufferAttribute(grassContactAO, 1));
-  grassMesh.count = grassIdx;
-  grassMesh.instanceMatrix.needsUpdate = true;
-  group.add(grassMesh);
+  const extraDisposableGeos: THREE.BufferGeometry[] = [];
+  for (const [key, bucket] of grassBuckets) {
+    const count = bucket.aos.length;
+    if (count === 0) continue;
+    const chunkGeo = new THREE.BufferGeometry();
+    chunkGeo.index = grassGeo.index;
+    chunkGeo.attributes.position = grassGeo.attributes.position;
+    chunkGeo.attributes.normal = grassGeo.attributes.normal;
+    chunkGeo.attributes.aTip = grassGeo.attributes.aTip;
+    chunkGeo.attributes.aBend = grassGeo.attributes.aBend;
+    chunkGeo.attributes.aSeed = grassGeo.attributes.aSeed;
+    chunkGeo.setAttribute('aContactAO', new THREE.InstancedBufferAttribute(new Float32Array(bucket.aos), 1));
+    extraDisposableGeos.push(chunkGeo);
+
+    const chunkMesh = new THREE.InstancedMesh(chunkGeo, grassMat, count);
+    chunkMesh.name = `SilkyGrassChunk_${key}`;
+    chunkMesh.instanceMatrix.array.set(bucket.matrices);
+    chunkMesh.instanceMatrix.needsUpdate = true;
+
+    const bbox = new THREE.Box3(
+      new THREE.Vector3(bucket.minX - 0.75, bucket.minY - 0.25, bucket.minZ - 0.75),
+      new THREE.Vector3(bucket.maxX + 0.75, bucket.maxY + 0.85, bucket.maxZ + 0.75)
+    );
+    const bsphere = new THREE.Sphere();
+    bbox.getBoundingSphere(bsphere);
+    chunkMesh.boundingBox = bbox;
+    chunkMesh.boundingSphere = bsphere;
+    chunkMesh.frustumCulled = true;
+    group.add(chunkMesh);
+  }
+
+  const buildBoundedInstancedChunk = (
+    name: string,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    matrices: number[],
+    bounds: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }
+  ) => {
+    const count = matrices.length / 16;
+    if (count === 0) return;
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.name = name;
+    mesh.instanceMatrix.array.set(matrices);
+    mesh.instanceMatrix.needsUpdate = true;
+    const bbox = new THREE.Box3(
+      new THREE.Vector3(bounds.minX - 1.2, bounds.minY - 0.4, bounds.minZ - 1.2),
+      new THREE.Vector3(bounds.maxX + 1.2, bounds.maxY + 1.6, bounds.maxZ + 1.2)
+    );
+    const bsphere = new THREE.Sphere();
+    bbox.getBoundingSphere(bsphere);
+    mesh.boundingBox = bbox;
+    mesh.boundingSphere = bsphere;
+    mesh.frustumCulled = true;
+    group.add(mesh);
+  };
 
   const lavenderGeo = buildLavenderSpireGeometry();
   const lavenderMat = new THREE.ShaderMaterial({
@@ -842,6 +1024,7 @@ export function createFlora(
       uCoralPos: { value: coralUniformArray },
       uCoralCount: { value: Math.min(coralPositions.length, MAX_CORALS) },
       uBiolumPos: { value: biolumUniformArray },
+      uBiolumPulse: { value: lavenderPulseArray },
     },
   });
 
@@ -876,17 +1059,36 @@ export function createFlora(
     [-31.8, -46.2, 26],
   ];
 
-  const totalLavender = bouquetCenters.reduce((acc, c) => acc + c[2], 0);
-  const lavenderMesh = new THREE.InstancedMesh(lavenderGeo, lavenderMat, totalLavender);
-  lavenderMesh.frustumCulled = false;
+  const makeBoxBucket = () => ({
+    matrices: [] as number[],
+    minX: Infinity,
+    minY: Infinity,
+    minZ: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+    maxZ: -Infinity,
+  });
+  const pushToBucket = (b: ReturnType<typeof makeBoxBucket>, x: number, y: number, z: number, mat: THREE.Matrix4) => {
+    if (x < b.minX) b.minX = x;
+    if (y < b.minY) b.minY = y;
+    if (z < b.minZ) b.minZ = z;
+    if (x > b.maxX) b.maxX = x;
+    if (y > b.maxY) b.maxY = y;
+    if (z > b.maxZ) b.maxZ = z;
+    const el = mat.elements;
+    for (let e = 0; e < 16; e++) b.matrices.push(el[e]);
+  };
 
+  const lavMain = makeBoxBucket();
+  const lavSat = makeBoxBucket();
   const upVec = new THREE.Vector3(0, 1, 0);
   const splayAxis = new THREE.Vector3();
   const splayQuat = new THREE.Quaternion();
   const yawQuat = new THREE.Quaternion();
 
-  let lavIdx = 0;
   for (const [cx, cz, count] of bouquetCenters) {
+    const isMain = Math.hypot(cx, cz) < 28;
+    const targetBucket = isMain ? lavMain : lavSat;
     for (let k = 0; k < count; k++) {
       const ang = rand() * Math.PI * 2;
       const radialFrac = Math.pow(rand(), 0.85);
@@ -894,7 +1096,7 @@ export function createFlora(
       const x = cx + Math.cos(ang) * dist;
       const z = cz + Math.sin(ang) * dist;
       const h = getTerrainHeight(x, z);
-      if (h < 0.08 || isInsideRock(x, z, rockColliders, 0.75)) continue;
+      if (h < 0.08 || isInsideRock(x, z, rockGrid, 0.75)) continue;
 
       // Outward radial splay (0.15-0.32 rad near bouquet perimeter) for full natural lupine clusters
       const splayAngle = radialFrac * (0.16 + rand() * 0.16) + (rand() - 0.5) * 0.06;
@@ -902,17 +1104,17 @@ export function createFlora(
       splayQuat.setFromAxisAngle(splayAxis, splayAngle);
       yawQuat.setFromAxisAngle(upVec, rand() * Math.PI * 2);
 
-      dummy.position.set(x, h - 0.015, z);
+      const py = h - 0.015;
+      dummy.position.set(x, py, z);
       dummy.quaternion.multiplyQuaternions(splayQuat, yawQuat);
       const s = 1.05 + rand() * 0.62;
       dummy.scale.set(s, s * (0.90 + rand() * 0.34), s);
       dummy.updateMatrix();
-      lavenderMesh.setMatrixAt(lavIdx++, dummy.matrix);
+      pushToBucket(targetBucket, x, py, z, dummy.matrix);
     }
   }
-  lavenderMesh.count = lavIdx;
-  lavenderMesh.instanceMatrix.needsUpdate = true;
-  group.add(lavenderMesh);
+  buildBoundedInstancedChunk('LavenderMain', lavenderGeo, lavenderMat, lavMain.matrices, lavMain);
+  buildBoundedInstancedChunk('LavenderSat', lavenderGeo, lavenderMat, lavSat.matrices, lavSat);
 
   const starGeo = buildStarBlossomGeometry();
   const starMat = new THREE.ShaderMaterial({
@@ -927,8 +1129,8 @@ export function createFlora(
   });
 
   const maxStars = 880;
-  const starMesh = new THREE.InstancedMesh(starGeo, starMat, maxStars);
-  starMesh.frustumCulled = false;
+  const starMain = makeBoxBucket();
+  const starSat = makeBoxBucket();
 
   let starIdx = 0;
   let starTry = 0;
@@ -937,21 +1139,23 @@ export function createFlora(
     const x = (rand() - 0.5) * 34;
     const z = (rand() - 0.5) * 26;
     const h = getMainIsletHeight(x, z);
-    if (h < 0.14 || isInsideRock(x, z, rockColliders)) continue;
+    if (h < 0.14 || isInsideRock(x, z, rockGrid)) continue;
 
     const patchCount = 1 + Math.floor(rand() * 3);
     for (let p = 0; p < patchCount && starIdx < 650; p++) {
       const px = x + (rand() - 0.5) * 0.85;
       const pz = z + (rand() - 0.5) * 0.85;
       const ph = getMainIsletHeight(px, pz);
-      if (ph < 0.12 || isInsideRock(px, pz, rockColliders)) continue;
+      if (ph < 0.12 || isInsideRock(px, pz, rockGrid)) continue;
 
-      dummy.position.set(px, ph - 0.008, pz);
+      const py = ph - 0.008;
+      dummy.position.set(px, py, pz);
       dummy.rotation.set((rand() - 0.5) * 0.34, rand() * Math.PI * 2, (rand() - 0.5) * 0.34);
       const s = 0.88 + rand() * 0.52;
       dummy.scale.set(s, s * (0.85 + rand() * 0.32), s);
       dummy.updateMatrix();
-      starMesh.setMatrixAt(starIdx++, dummy.matrix);
+      pushToBucket(starMain, px, py, pz, dummy.matrix);
+      starIdx++;
     }
   }
 
@@ -966,18 +1170,19 @@ export function createFlora(
     const px = islet.x + Math.cos(ang) * rad;
     const pz = islet.z + Math.sin(ang) * rad;
     const ph = getSatelliteIsletHeight(px, pz, islet);
-    if (ph < 0.08 || isInsideRock(px, pz, rockColliders, 0.68)) continue;
+    if (ph < 0.08 || isInsideRock(px, pz, rockGrid, 0.68)) continue;
 
-    dummy.position.set(px, ph - 0.008, pz);
+    const py = ph - 0.008;
+    dummy.position.set(px, py, pz);
     dummy.rotation.set((rand() - 0.5) * 0.34, rand() * Math.PI * 2, (rand() - 0.5) * 0.34);
     const s = 0.90 + rand() * 0.54;
     dummy.scale.set(s, s * (0.85 + rand() * 0.32), s);
     dummy.updateMatrix();
-    starMesh.setMatrixAt(starIdx++, dummy.matrix);
+    pushToBucket(starSat, px, py, pz, dummy.matrix);
+    starIdx++;
   }
-  starMesh.count = starIdx;
-  starMesh.instanceMatrix.needsUpdate = true;
-  group.add(starMesh);
+  buildBoundedInstancedChunk('StarBlossomMain', starGeo, starMat, starMain.matrices, starMain);
+  buildBoundedInstancedChunk('StarBlossomSat', starGeo, starMat, starSat.matrices, starSat);
 
   // 4th Botanical Layer: Glowing Coastal Star-Reeds along damp shorelines
   const reedGeo = buildCoastalStarReedGeometry();
@@ -993,9 +1198,10 @@ export function createFlora(
   });
 
   const maxReeds = 860;
-  const reedSeeds = new Float32Array(maxReeds);
-  const reedMesh = new THREE.InstancedMesh(reedGeo, reedMat, maxReeds);
-  reedMesh.frustumCulled = false;
+  const reedMain = makeBoxBucket();
+  const reedMainSeeds: number[] = [];
+  const reedSat = makeBoxBucket();
+  const reedSatSeeds: number[] = [];
 
   let reedIdx = 0;
   let reedTry = 0;
@@ -1005,22 +1211,24 @@ export function createFlora(
     const z = (rand() - 0.5) * 40;
     const h = getTerrainHeight(x, z);
     if (h < 0.035 || h > 0.18) continue;
-    if (isInsideRock(x, z, rockColliders, 1.08)) continue;
+    if (isInsideRock(x, z, rockGrid, 1.08)) continue;
 
     const clusterN = 2 + Math.floor(rand() * 4);
     for (let k = 0; k < clusterN && reedIdx < 520; k++) {
       const rx = x + (rand() - 0.5) * 0.72;
       const rz = z + (rand() - 0.5) * 0.72;
       const rh = getTerrainHeight(rx, rz);
-      if (rh < 0.035 || rh > 0.18 || isInsideRock(rx, rz, rockColliders, 1.08)) continue;
+      if (rh < 0.035 || rh > 0.18 || isInsideRock(rx, rz, rockGrid, 1.08)) continue;
 
-      dummy.position.set(rx, rh - 0.02, rz);
+      const py = rh - 0.02;
+      dummy.position.set(rx, py, rz);
       dummy.rotation.set((rand() - 0.5) * 0.18, rand() * Math.PI * 2, (rand() - 0.5) * 0.18);
       const s = 0.78 + rand() * 0.58;
       dummy.scale.set(s, s * (0.85 + rand() * 0.35), s);
       dummy.updateMatrix();
-      reedSeeds[reedIdx] = rand();
-      reedMesh.setMatrixAt(reedIdx++, dummy.matrix);
+      pushToBucket(reedMain, rx, py, rz, dummy.matrix);
+      reedMainSeeds.push(rand());
+      reedIdx++;
     }
   }
 
@@ -1039,26 +1247,43 @@ export function createFlora(
     const rx = islet.x + Math.cos(ang) * rad;
     const rz = islet.z + Math.sin(ang) * rad;
     const rh = getSatelliteIsletHeight(rx, rz, islet);
-    if (rh < 0.03 || rh > 0.22 || isInsideRock(rx, rz, rockColliders, 0.92)) continue;
+    if (rh < 0.03 || rh > 0.22 || isInsideRock(rx, rz, rockGrid, 0.92)) continue;
 
-    dummy.position.set(rx, rh - 0.02, rz);
+    const py = rh - 0.02;
+    dummy.position.set(rx, py, rz);
     dummy.rotation.set((rand() - 0.5) * 0.18, rand() * Math.PI * 2, (rand() - 0.5) * 0.18);
     const s = 0.82 + rand() * 0.62;
     dummy.scale.set(s, s * (0.85 + rand() * 0.35), s);
     dummy.updateMatrix();
-    reedSeeds[reedIdx] = rand();
-    reedMesh.setMatrixAt(reedIdx++, dummy.matrix);
+    pushToBucket(reedSat, rx, py, rz, dummy.matrix);
+    reedSatSeeds.push(rand());
+    reedIdx++;
   }
-  reedGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(reedSeeds, 1));
-  reedMesh.count = reedIdx;
-  reedMesh.instanceMatrix.needsUpdate = true;
-  group.add(reedMesh);
+
+  const addReedChunk = (name: string, b: ReturnType<typeof makeBoxBucket>, seeds: number[]) => {
+    if (seeds.length === 0) return;
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.index = reedGeo.index;
+    rGeo.attributes.position = reedGeo.attributes.position;
+    rGeo.attributes.aTip = reedGeo.attributes.aTip;
+    rGeo.attributes.aBend = reedGeo.attributes.aBend;
+    rGeo.attributes.aPlume = reedGeo.attributes.aPlume;
+    rGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(new Float32Array(seeds), 1));
+    extraDisposableGeos.push(rGeo);
+    buildBoundedInstancedChunk(name, rGeo, reedMat, b.matrices, b);
+  };
+  addReedChunk('StarReedMain', reedMain, reedMainSeeds);
+  addReedChunk('StarReedSat', reedSat, reedSatSeeds);
 
   scene.add(group);
 
   return {
     group,
     update(time: number, camera: THREE.Camera) {
+      for (let i = 0; i < MAX_CORALS; i++) {
+        grassPulseArray[i] = 0.78 + 0.22 * Math.sin(time * 1.2 + i * 1.7);
+        lavenderPulseArray[i] = 0.8 + 0.2 * Math.sin(time * 1.2 + i);
+      }
       grassMat.uniforms.uTime.value = time;
       grassMat.uniforms.uCameraPos.value.copy(camera.position);
       lavenderMat.uniforms.uTime.value = time;
@@ -1069,6 +1294,7 @@ export function createFlora(
       reedMat.uniforms.uCameraPos.value.copy(camera.position);
     },
     dispose() {
+      for (const eg of extraDisposableGeos) eg.dispose();
       grassGeo.dispose();
       grassMat.dispose();
       lavenderGeo.dispose();

@@ -121,6 +121,7 @@ float fbm3(vec3 p) {
 
 // Painterly volumetric V-plume cloud density with sharp ridged cumulus tuft definition
 float sampleCloudPlume(vec2 sunPlane, float elevPos, float sunAlign) {
+  if (elevPos <= 0.015 || elevPos >= 0.44) return 0.0;
   float absX = abs(sunPlane.x);
   float radialDist = length(vec2(sunPlane.x, max(sunPlane.y + 0.015, 0.0)));
   float fanAngle = atan(max(sunPlane.y + 0.03, 0.0), absX + 0.055);
@@ -163,7 +164,13 @@ float starLayer(vec3 dir, float scale, float density) {
 void main() {
   vec3 dir = normalize(vWorldDir);
   float elev = clamp(dir.y, -0.25, 1.0);
-  float elevPos = max(elev, 0.0);
+  vec3 zenithNight = vec3(0.004, 0.007, 0.032);
+  vec3 horizonCol = computeHorizonColor(dir, uSunDir);
+  if (elev < 0.0) {
+    gl_FragColor = vec4(mix(horizonCol, zenithNight, clamp(-elev * 3.0, 0.0, 1.0)), 1.0);
+    return;
+  }
+  float elevPos = elev;
 
   // Singularity-free horizontal azimuth weight: smooth collapse to radial symmetry at zenith
   float horizLen = length(dir.xz);
@@ -176,7 +183,6 @@ void main() {
 
   // Continuous 3-stage twilight-to-zenith gradient with uniform deep sapphire zenith apex
   vec3 zenithApex = vec3(0.0025, 0.0055, 0.026);
-  vec3 zenithNight = vec3(0.004, 0.007, 0.032);
   vec3 zenithSunHemi = vec3(0.014, 0.022, 0.078);
   vec3 midNight = vec3(0.009, 0.014, 0.054);
   vec3 midMauve = vec3(0.088, 0.056, 0.165);
@@ -185,8 +191,6 @@ void main() {
   vec3 zenithMid = mix(zenithNight, zenithSunHemi, smoothstep(0.28, 0.96, sunAlign));
   vec3 midCol = mix(midNight, midMauve, smoothstep(0.25, 0.72, sunAlign));
   midCol = mix(midCol, midApricot, smoothstep(0.74, 0.98, sunAlign) * 0.58);
-
-  vec3 horizonCol = computeHorizonColor(dir, uSunDir);
 
   vec3 skyCol = mix(horizonCol, midCol, smoothstep(0.0, 0.16, elevPos));
   skyCol = mix(skyCol, zenithMid, smoothstep(0.10, 0.42, elevPos));
@@ -227,12 +231,14 @@ void main() {
   skyCol += pillarCol * pillarIntensity * 0.62;
 
   // Delicate diagonal crepuscular horizon sun shafts fanning upward through the V-parting gap
-  float rayAngle = atan(sunPlane.x, max(sunPlane.y + 0.04, 0.02));
-  float rayNoise = noise2(vec2(rayAngle * 7.5 + uTime * 0.015, 1.7)) * 0.58 +
-                   noise2(vec2(rayAngle * 16.0 - uTime * 0.02, 4.3)) * 0.42;
-  float crepMask = smoothstep(0.45, 0.92, rayNoise) * exp(-abs(sunPlane.x) * 3.8) *
-                   smoothstep(0.01, 0.06, sunPlane.y) * (1.0 - smoothstep(0.18, 0.36, elevPos)) * forwardMask;
-  skyCol += mix(vec3(1.05, 0.64, 0.44), vec3(0.72, 0.46, 0.84), smoothstep(0.06, 0.28, elevPos)) * crepMask * 0.14;
+  if (forwardMask > 0.001 && elevPos < 0.36 && sunPlane.y > 0.01) {
+    float rayAngle = atan(sunPlane.x, max(sunPlane.y + 0.04, 0.02));
+    float rayNoise = noise2(vec2(rayAngle * 7.5 + uTime * 0.015, 1.7)) * 0.58 +
+                     noise2(vec2(rayAngle * 16.0 - uTime * 0.02, 4.3)) * 0.42;
+    float crepMask = smoothstep(0.45, 0.92, rayNoise) * exp(-abs(sunPlane.x) * 3.8) *
+                     smoothstep(0.01, 0.06, sunPlane.y) * (1.0 - smoothstep(0.18, 0.36, elevPos)) * forwardMask;
+    skyCol += mix(vec3(1.05, 0.64, 0.44), vec3(0.72, 0.46, 0.84), smoothstep(0.06, 0.28, elevPos)) * crepMask * 0.14;
+  }
 
   // Volumetric V-plume clouds with 3-step optical-depth light marching toward sun
   float cloudDensity = sampleCloudPlume(sunPlane, elevPos, sunAlign);
@@ -280,47 +286,54 @@ void main() {
   float galLat = dot(dir, galacticPole);
   float bandCore = exp(-(galLat * galLat) * 14.0);
   float bandHalo = exp(-(galLat * galLat) * 3.2);
-  float dustDetail = fbm3(dir * 5.2 + vec3(4.2, -1.8, 2.7));
-  float dustFine = fbm3(dir * 12.5 - vec3(1.5, 3.3, -2.1));
-  float dustRift = smoothstep(0.36, 0.68, fbm3(dir * 8.4 + vec3(-2.1, 1.9, 4.4))) * exp(-(galLat * galLat) * 32.0);
-  float milkyDensity = (bandCore * (0.40 + 0.60 * dustDetail) + bandHalo * dustFine * 0.26) * (1.0 - dustRift * 0.62);
-  float milkyBand = milkyDensity * smoothstep(0.08, 0.32, elevPos) * starVis;
-  vec3 milkyCol = mix(vec3(0.018, 0.032, 0.098), vec3(0.052, 0.042, 0.145), dustDetail);
-  milkyCol = mix(milkyCol, vec3(0.036, 0.078, 0.155), dustFine * 0.46);
-  skyCol += milkyCol * milkyBand * 0.56;
+  if (elevPos > 0.08 && starVis > 0.002 && bandHalo > 0.002) {
+    float dustDetail = fbm3(dir * 5.2 + vec3(4.2, -1.8, 2.7));
+    float dustFine = fbm3(dir * 12.5 - vec3(1.5, 3.3, -2.1));
+    float dustRift = 0.0;
+    if (bandCore > 0.001) {
+      dustRift = smoothstep(0.36, 0.68, fbm3(dir * 8.4 + vec3(-2.1, 1.9, 4.4))) * exp(-(galLat * galLat) * 32.0);
+    }
+    float milkyDensity = (bandCore * (0.40 + 0.60 * dustDetail) + bandHalo * dustFine * 0.26) * (1.0 - dustRift * 0.62);
+    float milkyBand = milkyDensity * smoothstep(0.08, 0.32, elevPos) * starVis;
+    vec3 milkyCol = mix(vec3(0.018, 0.032, 0.098), vec3(0.052, 0.042, 0.145), dustDetail);
+    milkyCol = mix(milkyCol, vec3(0.036, 0.078, 0.155), dustFine * 0.46);
+    skyCol += milkyCol * milkyBand * 0.56;
+  }
 
   // Singularity-free perspective UV overhead for delicate gossamer cirrus wisps & zenith aurora veil
   vec2 overheadUV = dir.xz / (elevPos + 0.32);
   float overheadMask = smoothstep(0.18, 0.56, elevPos) * starVis;
 
-  float cirrusBase = fbm(overheadUV * 1.45 + vec2(uTime * 0.003, -uTime * 0.002));
-  float cirrusDetail = fbm(overheadUV * 3.8 - vec2(cirrusBase * 0.9, uTime * 0.004));
-  float cirrusWisp = smoothstep(0.56, 0.84, cirrusBase * 0.58 + cirrusDetail * 0.42) * overheadMask * (0.35 + 0.65 * smoothstep(0.25, 0.85, sunAlign));
-  vec3 cirrusCol = mix(vec3(0.024, 0.032, 0.095), vec3(0.16, 0.10, 0.20), smoothstep(0.45, 0.95, sunAlign));
-  skyCol = mix(skyCol, cirrusCol, clamp(cirrusWisp * 0.12, 0.0, 0.12));
+  if (overheadMask > 0.001) {
+    float cirrusBase = fbm(overheadUV * 1.45 + vec2(uTime * 0.003, -uTime * 0.002));
+    float cirrusDetail = fbm(overheadUV * 3.8 - vec2(cirrusBase * 0.9, uTime * 0.004));
+    float cirrusWisp = smoothstep(0.56, 0.84, cirrusBase * 0.58 + cirrusDetail * 0.42) * overheadMask * (0.35 + 0.65 * smoothstep(0.25, 0.85, sunAlign));
+    vec3 cirrusCol = mix(vec3(0.024, 0.032, 0.095), vec3(0.16, 0.10, 0.20), smoothstep(0.45, 0.95, sunAlign));
+    skyCol = mix(skyCol, cirrusCol, clamp(cirrusWisp * 0.12, 0.0, 0.12));
+  }
 
   // Overhead gossamer aurora canopy merging surrounding vertical curtains softly across the zenith
-  float overheadAuroraFold = fbm(overheadUV * 0.95 + vec2(-uTime * 0.007, uTime * 0.005));
-  float overheadAuroraFine = fbm(overheadUV * 2.4 - vec2(overheadAuroraFold * 1.2, uTime * 0.009));
-  float zenithAurora = smoothstep(0.26, 0.68, elevPos) *
-                       smoothstep(0.44, 0.82, overheadAuroraFold * 0.62 + overheadAuroraFine * 0.38) *
-                       (1.0 - pow(safeSunDot, 3.0) * 0.85);
-  vec3 zenithAuroraCol = mix(vec3(0.022, 0.072, 0.145), vec3(0.042, 0.038, 0.140), overheadAuroraFine);
-  skyCol += zenithAuroraCol * zenithAurora * 0.34;
+  if (elevPos > 0.26) {
+    float overheadAuroraFold = fbm(overheadUV * 0.95 + vec2(-uTime * 0.007, uTime * 0.005));
+    float overheadAuroraFine = fbm(overheadUV * 2.4 - vec2(overheadAuroraFold * 1.2, uTime * 0.009));
+    float zenithAurora = smoothstep(0.26, 0.68, elevPos) *
+                         smoothstep(0.44, 0.82, overheadAuroraFold * 0.62 + overheadAuroraFine * 0.38) *
+                         (1.0 - pow(safeSunDot, 3.0) * 0.85);
+    vec3 zenithAuroraCol = mix(vec3(0.022, 0.072, 0.145), vec3(0.042, 0.038, 0.140), overheadAuroraFine);
+    skyCol += zenithAuroraCol * zenithAurora * 0.34;
+  }
 
   // Crisp multi-magnitude natural starfield across deep sapphire sky & Milky Way
-  float s1 = starLayer(dir, 145.0, 0.968) * 1.35;
-  float s2 = starLayer(dir + vec3(0.37, 0.11, -0.23), 245.0, 0.980) * 0.95;
-  float s3 = starLayer(dir + vec3(-0.19, 0.41, 0.17), 92.0, 0.988) * 1.65;
-  float s4 = starLayer(dir + vec3(0.23, -0.31, 0.41), 330.0, 0.962) * (0.42 + 0.65 * bandCore);
   float starFade = smoothstep(0.08, 0.26, elevPos);
-  float tempRand = hash31(floor(dir * 145.0));
-  vec3 starTint = mix(vec3(0.58, 0.82, 1.28), vec3(1.08, 0.98, 0.92), smoothstep(0.20, 0.78, tempRand));
-  starTint = mix(starTint, vec3(1.16, 0.88, 0.68), smoothstep(0.84, 1.0, tempRand) * 0.7);
-  skyCol += starTint * (s1 + s2 + s3 + s4) * starFade * starVis;
-
-  if (elev < 0.0) {
-    skyCol = mix(horizonCol, zenithNight, clamp(-elev * 3.0, 0.0, 1.0));
+  if (starFade * starVis > 0.001) {
+    float s1 = starLayer(dir, 145.0, 0.968) * 1.35;
+    float s2 = starLayer(dir + vec3(0.37, 0.11, -0.23), 245.0, 0.980) * 0.95;
+    float s3 = starLayer(dir + vec3(-0.19, 0.41, 0.17), 92.0, 0.988) * 1.65;
+    float s4 = starLayer(dir + vec3(0.23, -0.31, 0.41), 330.0, 0.962) * (0.42 + 0.65 * bandCore);
+    float tempRand = hash31(floor(dir * 145.0));
+    vec3 starTint = mix(vec3(0.58, 0.82, 1.28), vec3(1.08, 0.98, 0.92), smoothstep(0.20, 0.78, tempRand));
+    starTint = mix(starTint, vec3(1.16, 0.88, 0.68), smoothstep(0.84, 1.0, tempRand) * 0.7);
+    skyCol += starTint * (s1 + s2 + s3 + s4) * starFade * starVis;
   }
 
   gl_FragColor = vec4(skyCol, 1.0);
@@ -328,11 +341,18 @@ void main() {
 `;
 
 const AURORA_VERTEX_SHADER = /* glsl */ `
+attribute float aSeed;
+attribute float aIntensity;
+
 varying vec2 vUv;
 varying vec3 vWorldPos;
+varying float vSeed;
+varying float vIntensity;
 
 void main() {
   vUv = uv;
+  vSeed = aSeed;
+  vIntensity = aIntensity;
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
   gl_Position = projectionMatrix * viewMatrix * wp;
@@ -343,11 +363,11 @@ const AURORA_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
 
 uniform float uTime;
-uniform float uSeed;
-uniform float uIntensity;
 
 varying vec2 vUv;
 varying vec3 vWorldPos;
+varying float vSeed;
+varying float vIntensity;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -372,13 +392,13 @@ void main() {
 
   // Flowing undulating silky aurora drapery instead of rigid broken vertical bars
   float drift = uTime * 0.036;
-  float undulation = 0.032 * sin(x * 14.0 + uSeed * 1.4 + drift * 2.0) + 0.018 * cos(x * 31.0 - drift * 1.6) + 0.012 * sin(x * 6.0 - drift * 0.9 + uSeed);
+  float undulation = 0.032 * sin(x * 14.0 + vSeed * 1.4 + drift * 2.0) + 0.018 * cos(x * 31.0 - drift * 1.6) + 0.012 * sin(x * 6.0 - drift * 0.9 + vSeed);
   float yr = clamp(y - undulation, 0.0, 1.0);
 
-  float ray1 = noise(vec2(x * 48.0 + uSeed + drift * 1.3, yr * 0.55 - drift * 0.25));
-  float ray2 = noise(vec2(x * 115.0 - uSeed * 2.3 - drift * 1.7, yr * 0.95 + drift * 0.18));
+  float ray1 = noise(vec2(x * 48.0 + vSeed + drift * 1.3, yr * 0.55 - drift * 0.25));
+  float ray2 = noise(vec2(x * 115.0 - vSeed * 2.3 - drift * 1.7, yr * 0.95 + drift * 0.18));
   float fineFilaments = 0.5 + 0.5 * sin(x * 190.0 + ray1 * 6.0 + drift * 2.8);
-  float curtainFold = noise(vec2(x * 6.5 + uSeed * 0.8 + drift * 0.28, yr * 0.5));
+  float curtainFold = noise(vec2(x * 6.5 + vSeed * 0.8 + drift * 0.28, yr * 0.5));
 
   float rayFactor = 0.52 + 0.48 * pow(max(ray1 * 0.52 + ray2 * 0.30 + fineFilaments * 0.18, 1e-4), 1.45);
   float curtainBody = 0.42 + 0.58 * curtainFold;
@@ -388,7 +408,7 @@ void main() {
   float topFade = pow(max(1.0 - smoothstep(0.10, 0.96, yr), 1e-4), 1.85);
   float endFade = smoothstep(0.0, 0.18, x) * smoothstep(1.0, 0.82, x);
 
-  float alpha = striations * bottomFade * topFade * endFade * uIntensity * 0.85;
+  float alpha = striations * bottomFade * topFade * endFade * vIntensity * 0.85;
 
   // Ice-cyan luminous lower hem rising into sapphire-blue and royal violet crest
   vec3 colHem = vec3(0.28, 0.82, 1.02);
@@ -597,49 +617,63 @@ function createShootingStars(): {
   return { mesh, material };
 }
 
-function createAuroraRibbon(
-  arcStart: number,
-  arcSpan: number,
-  radius: number,
-  baseY: number,
-  height: number,
-  seed: number,
-  intensity: number
-): { mesh: THREE.Mesh; material: THREE.ShaderMaterial } {
+interface AuroraRibbonSpec {
+  arcStart: number;
+  arcSpan: number;
+  radius: number;
+  baseY: number;
+  height: number;
+  seed: number;
+  intensity: number;
+}
+
+function createMergedAuroras(specs: AuroraRibbonSpec[]): {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+} {
   const segsX = 128;
   const segsY = 18;
   const positions: number[] = [];
   const uvs: number[] = [];
+  const seeds: number[] = [];
+  const intensities: number[] = [];
   const indices: number[] = [];
 
-  for (let iy = 0; iy <= segsY; iy++) {
-    const v = iy / segsY;
-    for (let ix = 0; ix <= segsX; ix++) {
-      const u = ix / segsX;
-      const angle = arcStart + u * arcSpan;
-      const wave =
-        Math.sin(u * Math.PI * 3.4 + seed) * 68 +
-        Math.cos(u * Math.PI * 7.1 - seed * 1.7) * 28;
-      const r = radius + wave - v * 38;
-      const y = baseY + v * height + Math.sin(u * Math.PI * 2.6 + seed) * 26;
-      positions.push(Math.cos(angle) * r, y, Math.sin(angle) * r);
-      uvs.push(u, v);
+  for (const spec of specs) {
+    const baseVertex = positions.length / 3;
+    for (let iy = 0; iy <= segsY; iy++) {
+      const v = iy / segsY;
+      for (let ix = 0; ix <= segsX; ix++) {
+        const u = ix / segsX;
+        const angle = spec.arcStart + u * spec.arcSpan;
+        const wave =
+          Math.sin(u * Math.PI * 3.4 + spec.seed) * 68 +
+          Math.cos(u * Math.PI * 7.1 - spec.seed * 1.7) * 28;
+        const r = spec.radius + wave - v * 38;
+        const y = spec.baseY + v * spec.height + Math.sin(u * Math.PI * 2.6 + spec.seed) * 26;
+        positions.push(Math.cos(angle) * r, y, Math.sin(angle) * r);
+        uvs.push(u, v);
+        seeds.push(spec.seed);
+        intensities.push(spec.intensity);
+      }
     }
-  }
 
-  for (let iy = 0; iy < segsY; iy++) {
-    for (let ix = 0; ix < segsX; ix++) {
-      const a = iy * (segsX + 1) + ix;
-      const b = a + 1;
-      const c = a + (segsX + 1);
-      const d = c + 1;
-      indices.push(a, c, b, b, c, d);
+    for (let iy = 0; iy < segsY; iy++) {
+      for (let ix = 0; ix < segsX; ix++) {
+        const a = baseVertex + iy * (segsX + 1) + ix;
+        const b = a + 1;
+        const c = a + (segsX + 1);
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
     }
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+  geo.setAttribute('aIntensity', new THREE.Float32BufferAttribute(intensities, 1));
   geo.setIndex(indices);
 
   const mat = new THREE.ShaderMaterial({
@@ -647,8 +681,6 @@ function createAuroraRibbon(
     fragmentShader: AURORA_FRAGMENT_SHADER,
     uniforms: {
       uTime: { value: 0 },
-      uSeed: { value: seed },
-      uIntensity: { value: intensity },
     },
     transparent: true,
     depthWrite: false,
@@ -658,6 +690,7 @@ function createAuroraRibbon(
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
+  mesh.renderOrder = -5;
   return { mesh, material: mat };
 }
 
@@ -783,7 +816,7 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
   const group = new THREE.Group();
   group.name = 'SkySystem';
 
-  const skyGeo = new THREE.IcosahedronGeometry(1450, 5);
+  const skyGeo = new THREE.IcosahedronGeometry(2100, 3);
   const skyMat = new THREE.ShaderMaterial({
     vertexShader: SKY_VERTEX_SHADER,
     fragmentShader: SKY_FRAGMENT_SHADER,
@@ -797,25 +830,22 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
 
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
   skyMesh.frustumCulled = false;
-  skyMesh.renderOrder = -10;
+  // Draw after opaque geometry writes depth so hardware Early-Z skips occluded sky pixels
+  skyMesh.renderOrder = 100;
   group.add(skyMesh);
 
   const sunAz = Math.atan2(SUN_DIR.z, SUN_DIR.x);
 
-  // 6 silky vertical-ray aurora curtains: curated sunset-side ribbon + 5 lush night-side curtains
-  const auroras = [
-    createAuroraRibbon(-0.18, Math.PI * 1.15, 620, 125, 310, 1.3, 1.05),
-    createAuroraRibbon(0.28, Math.PI * 0.95, 560, 155, 290, 4.7, 0.85),
-    createAuroraRibbon(-0.68, Math.PI * 0.75, 680, 115, 260, 8.2, 0.65),
-    createAuroraRibbon(sunAz - 0.62, 0.85, 620, 185, 155, 11.4, 1.05),
-    createAuroraRibbon(sunAz + 0.35, 0.88, 680, 235, 215, 15.1, 0.55),
-    createAuroraRibbon(0.95, Math.PI * 0.88, 720, 230, 320, 19.3, 0.62),
-  ];
-
-  for (const a of auroras) {
-    a.mesh.renderOrder = -5;
-    group.add(a.mesh);
-  }
+  // 6 silky vertical-ray aurora curtains merged into 1 draw call
+  const auroras = createMergedAuroras([
+    { arcStart: -0.18, arcSpan: Math.PI * 1.15, radius: 620, baseY: 125, height: 310, seed: 1.3, intensity: 1.05 },
+    { arcStart: 0.28, arcSpan: Math.PI * 0.95, radius: 560, baseY: 155, height: 290, seed: 4.7, intensity: 0.85 },
+    { arcStart: -0.68, arcSpan: Math.PI * 0.75, radius: 680, baseY: 115, height: 260, seed: 8.2, intensity: 0.65 },
+    { arcStart: sunAz - 0.62, arcSpan: 0.85, radius: 620, baseY: 185, height: 155, seed: 11.4, intensity: 1.05 },
+    { arcStart: sunAz + 0.35, arcSpan: 0.88, radius: 680, baseY: 235, height: 215, seed: 15.1, intensity: 0.55 },
+    { arcStart: 0.95, arcSpan: Math.PI * 0.88, radius: 720, baseY: 230, height: 320, seed: 19.3, intensity: 0.62 },
+  ]);
+  group.add(auroras.mesh);
 
   const constellations = createDendriticConstellations();
   constellations.group.renderOrder = -4;
@@ -834,19 +864,15 @@ export function createSkySystem(scene: THREE.Scene): SkySystem {
         group.position.set(camera.position.x, 0, camera.position.z);
       }
       skyMat.uniforms.uTime.value = time;
-      for (const a of auroras) {
-        a.material.uniforms.uTime.value = time;
-      }
+      auroras.material.uniforms.uTime.value = time;
       constellations.pointMat.uniforms.uTime.value = time;
       shootingStars.material.uniforms.uTime.value = time;
     },
     dispose() {
       skyGeo.dispose();
       skyMat.dispose();
-      for (const a of auroras) {
-        a.mesh.geometry.dispose();
-        a.material.dispose();
-      }
+      auroras.mesh.geometry.dispose();
+      auroras.material.dispose();
       constellations.group.traverse((obj) => {
         if (obj instanceof THREE.Points || obj instanceof THREE.LineSegments) {
           obj.geometry.dispose();

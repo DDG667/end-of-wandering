@@ -73,7 +73,7 @@ export function createFreeCameraController(
 ): FreeCameraController {
   const minY = options.minY ?? 0.35;
   const maxY = options.maxY ?? 140.0;
-  const maxRadius = options.maxRadius ?? 380.0;
+  const maxRadius = options.maxRadius ?? Infinity;
   const waterY = options.waterY ?? 0.0;
   const eyeHeight = options.eyeHeight ?? 1.62;
   const colliders = options.colliders ?? [];
@@ -117,12 +117,25 @@ export function createFreeCameraController(
 
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
-      const dist = Math.hypot(x - c.x, z - c.z);
-      if (dist < c.radius + 0.22 && c.topY <= feetY + STEP_UP_MAX) {
-        if (c.topY > supportY - 0.03) {
-          supportY = Math.max(supportY, c.topY);
-          surface = 'stone';
-        }
+      const maxR = c.radius + 0.22;
+      const dx = x - c.x;
+      const dz = z - c.z;
+      if (dx * dx + dz * dz >= maxR * maxR || c.topY > feetY + STEP_UP_MAX) continue;
+      if (
+        c.halfW !== undefined &&
+        c.halfD !== undefined &&
+        c.axX !== undefined &&
+        c.axZ !== undefined &&
+        c.azX !== undefined &&
+        c.azZ !== undefined
+      ) {
+        const lx = dx * c.axX + dz * c.axZ;
+        const lz = dx * c.azX + dz * c.azZ;
+        if (Math.abs(lx) > c.halfW + 0.25 || Math.abs(lz) > c.halfD + 0.25) continue;
+      }
+      if (c.topY > supportY - 0.03) {
+        supportY = Math.max(supportY, c.topY);
+        surface = 'stone';
       }
     }
     return { supportY, surface };
@@ -133,14 +146,86 @@ export function createFreeCameraController(
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         const baseWallY = c.baseY ?? -1.5;
+
+        if (
+          c.halfW !== undefined &&
+          c.halfD !== undefined &&
+          c.axX !== undefined &&
+          c.axZ !== undefined &&
+          c.azX !== undefined &&
+          c.azZ !== undefined
+        ) {
+          const dx = basePos.x - c.x;
+          const dz = basePos.z - c.z;
+          const broadR = c.radius + PLAYER_RADIUS + 0.35;
+          if (dx * dx + dz * dz >= broadR * broadR) continue;
+
+          const lx = dx * c.axX + dz * c.axZ;
+          const lz = dx * c.azX + dz * c.azZ;
+
+          if (
+            !grounded &&
+            baseWallY > eyeY - 0.15 &&
+            baseWallY <= eyeY + 0.48 &&
+            Math.abs(lx) <= c.halfW + 0.35 &&
+            Math.abs(lz) <= c.halfD + 0.35
+          ) {
+            basePos.y = Math.min(basePos.y, baseWallY - 0.48);
+            if (velocity.y > 0) velocity.y = 0;
+          }
+
+          if (c.topY <= feetY + STEP_UP_MAX || baseWallY > eyeY + 0.35) continue;
+
+          const margin = PLAYER_RADIUS + 0.20;
+          const clx = Math.max(-c.halfW, Math.min(c.halfW, lx));
+          const clz = Math.max(-c.halfD, Math.min(c.halfD, lz));
+          const offX = lx - clx;
+          const offZ = lz - clz;
+          const dSq = offX * offX + offZ * offZ;
+          if (dSq >= margin * margin) continue;
+
+          let lnx = 0;
+          let lnz = 0;
+          let pushDist = 0;
+          if (dSq > 1e-8) {
+            const d = Math.sqrt(dSq);
+            lnx = offX / d;
+            lnz = offZ / d;
+            pushDist = margin - d;
+          } else {
+            const penX = c.halfW - Math.abs(lx);
+            const penZ = c.halfD - Math.abs(lz);
+            if (penX < penZ) {
+              lnx = lx >= 0 ? 1 : -1;
+              pushDist = penX + margin;
+            } else {
+              lnz = lz >= 0 ? 1 : -1;
+              pushDist = penZ + margin;
+            }
+          }
+
+          const nx = lnx * c.axX + lnz * c.azX;
+          const nz = lnx * c.axZ + lnz * c.azZ;
+          basePos.x += nx * pushDist;
+          basePos.z += nz * pushDist;
+
+          const vn = velocity.x * nx + velocity.z * nz;
+          if (vn < 0) {
+            velocity.x -= nx * vn;
+            velocity.z -= nz * vn;
+          }
+          continue;
+        }
+
         if (c.topY <= feetY + STEP_UP_MAX) continue;
         if (baseWallY > eyeY + 0.35) continue;
 
         const dx = basePos.x - c.x;
         const dz = basePos.z - c.z;
-        const dist = Math.hypot(dx, dz);
         const minDist = c.radius + PLAYER_RADIUS;
-        if (dist < minDist) {
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
           const nx = dist > 1e-4 ? dx / dist : 1.0;
           const nz = dist > 1e-4 ? dz / dist : 0.0;
           basePos.x = c.x + nx * minDist;
@@ -405,11 +490,13 @@ export function createFreeCameraController(
       const feetY = basePos.y - (grounded ? eyeHeight : MIN_AIR_CLEARANCE);
       resolveSolidCollisions(feetY, basePos.y);
 
-      const radius = Math.hypot(basePos.x, basePos.z);
-      if (radius > maxRadius) {
-        const scale = maxRadius / radius;
-        basePos.x *= scale;
-        basePos.z *= scale;
+      if (Number.isFinite(maxRadius) && maxRadius > 0) {
+        const radius = Math.hypot(basePos.x, basePos.z);
+        if (radius > maxRadius) {
+          const scale = maxRadius / radius;
+          basePos.x *= scale;
+          basePos.z *= scale;
+        }
       }
 
       const postSupport = evaluateSupport(basePos.x, basePos.z, feetY);

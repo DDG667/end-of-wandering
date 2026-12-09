@@ -3,7 +3,6 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import './style.css';
 import {
@@ -36,6 +35,7 @@ const CINEMATIC_GRADE_SHADER = {
     uSunVis: { value: 0.0 },
     uAspect: { value: 16 / 9 },
     uSprintAmount: { value: 0.0 },
+    uExposure: { value: 0.96 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -52,12 +52,45 @@ const CINEMATIC_GRADE_SHADER = {
     uniform float uSunVis;
     uniform float uAspect;
     uniform float uSprintAmount;
+    uniform float uExposure;
     varying vec2 vUv;
 
     float hash12(vec2 p) {
       vec3 p3 = fract(vec3(p.xyx) * 0.1031);
       p3 += dot(p3, p3.yzx + 33.33);
       return fract((p3.x + p3.y) * p3.z);
+    }
+
+    vec3 rrtAndODTFit(vec3 v) {
+      vec3 a = v * (v + 0.0245786) - 0.000090537;
+      vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+      return a / b;
+    }
+
+    vec3 acesFilmicToneMap(vec3 color, float exposure) {
+      const mat3 ACESInputMat = mat3(
+        vec3(0.59719, 0.07600, 0.02840),
+        vec3(0.35458, 0.90834, 0.13383),
+        vec3(0.04823, 0.01566, 0.83777)
+      );
+      const mat3 ACESOutputMat = mat3(
+        vec3( 1.60475, -0.10208, -0.00327),
+        vec3(-0.53108,  1.10813, -0.07276),
+        vec3(-0.07367, -0.00605,  1.07602)
+      );
+      color *= exposure / 0.6;
+      color = ACESInputMat * color;
+      color = rrtAndODTFit(color);
+      color = ACESOutputMat * color;
+      return clamp(color, 0.0, 1.0);
+    }
+
+    vec3 linearToSRGB(vec3 lin) {
+      return mix(
+        pow(max(lin, vec3(0.0)), vec3(0.41666)) * 1.055 - vec3(0.055),
+        lin * 12.92,
+        vec3(lessThanEqual(lin, vec3(0.0031308)))
+      );
     }
 
     void main() {
@@ -110,7 +143,11 @@ const CINEMATIC_GRADE_SHADER = {
       float grain = (hash12(vUv * vec2(1920.0, 1080.0) + fract(uTime * 17.3)) - 0.5) * 0.008;
       col += grain;
 
-      gl_FragColor = vec4(max(col, 0.0), texel.a);
+      col = max(col, 0.0);
+      col = acesFilmicToneMap(col, uExposure);
+      col = linearToSRGB(col);
+
+      gl_FragColor = vec4(col, texel.a);
     }
   `,
 };
@@ -121,9 +158,9 @@ function main() {
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: false,
     powerPreference: 'high-performance',
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: false,
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -132,10 +169,6 @@ function main() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
-
-  // Subtle ambient & directional fill lights for any standard-shaded elements
-  const hemiLight = new THREE.HemisphereLight(0x7c8fd6, 0x161b33, 0.65);
-  scene.add(hemiLight);
 
   const initialPreset = CAMERA_PRESETS[0];
   const camera = new THREE.PerspectiveCamera(
@@ -151,15 +184,17 @@ function main() {
   const water = createMirrorWater(renderer, scene);
   const terrain = createTerrainAndRocks(scene, basaltTextures);
   const crystals = createCoralCrystals(scene, terrain.coralAnchors, terrain.amethystAnchors);
+  terrain.setCrystalPositions(crystals.coralPositions, crystals.amethystPositions);
   const landmarks = createLandmarks(scene, basaltTextures, terrain.rockColliders, crystals.coralPositions);
   const flora = createFlora(scene, CORAL_LIGHT_POSITIONS, terrain.rockColliders, AMETHYST_LIGHT_POSITIONS);
-  const ruins = createRuinedTowers(scene);
+  const ruins = createRuinedTowers(scene, basaltTextures);
   const vfx = createVFX(scene, CORAL_LIGHT_POSITIONS);
 
   const allColliders = [
     ...terrain.rockColliders,
     ...landmarks.colliders,
     ...crystals.colliders,
+    ...ruins.colliders,
   ];
 
   // Bake terrain + basalt rock + coral glow map into water shader for pixel-exact shoreline seams
@@ -185,12 +220,11 @@ function main() {
     1.04
   );
   const gradePass = new ShaderPass(CINEMATIC_GRADE_SHADER);
-  const outputPass = new OutputPass();
+  gradePass.material.toneMapped = false;
 
   composer.addPass(renderPass);
   composer.addPass(bloomPass);
   composer.addPass(gradePass);
-  composer.addPass(outputPass);
 
   // Water click / tap ripple interaction (ray from crosshair when pointer-locked, or short click when unlocked)
   const raycaster = new THREE.Raycaster();
@@ -203,7 +237,7 @@ function main() {
     ndc.set(ndcX, ndcY);
     raycaster.setFromCamera(ndc, camera);
     if (raycaster.ray.intersectPlane(waterPlane, intersectPoint)) {
-      if (intersectPoint.length() < 420) {
+      if (intersectPoint.distanceTo(camera.position) < 420) {
         water.addRipple(intersectPoint.x, intersectPoint.z, strength);
       }
     }
@@ -294,7 +328,6 @@ function main() {
     initialTarget: initialPreset.target,
     minY: 0.35,
     maxY: 140,
-    maxRadius: 380,
     baseSpeed: 7.5,
     sprintMultiplier: 2.8,
     sprintFovBoost: 6.5,
@@ -335,7 +368,9 @@ function main() {
     renderer.setSize(w, h);
     composer.setPixelRatio(pr);
     composer.setSize(w, h);
-    bloomPass.setSize(w, h);
+    if (pr !== 1) {
+      bloomPass.setSize(w, h);
+    }
     water.setSize(w, h);
   };
   window.addEventListener('resize', onResize);
@@ -346,6 +381,8 @@ function main() {
   let lastWakeX = camera.position.x;
   let lastWakeZ = camera.position.z;
   let lastWakeTime = -10;
+  let lastAudioS = -1;
+  let lastAudioA = -1;
   let rafId = 0;
 
   const animate = () => {
@@ -370,10 +407,16 @@ function main() {
       }
     }
 
-    audio.setMotion(Math.min(1, curSpeed / 22), Math.min(1, camera.position.y / 60));
+    const motionS = Math.min(1, curSpeed / 22);
+    const motionA = Math.min(1, camera.position.y / 60);
+    if (Math.abs(motionS - lastAudioS) > 0.002 || Math.abs(motionA - lastAudioA) > 0.002) {
+      audio.setMotion(motionS, motionA);
+      lastAudioS = motionS;
+      lastAudioA = motionA;
+    }
 
     sky.update(elapsed, camera);
-    terrain.update(elapsed, camera, crystals.coralPositions, crystals.amethystPositions);
+    terrain.update(elapsed, camera);
     crystals.update(elapsed, camera);
     landmarks.update(elapsed, camera);
     flora.update(elapsed, camera);
