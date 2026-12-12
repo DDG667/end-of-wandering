@@ -1,5 +1,9 @@
 # 漂泊的终点 · End of Wandering
 
+[![CI](https://github.com/DDG667/end-of-wandering/actions/workflows/ci.yml/badge.svg)](https://github.com/DDG667/end-of-wandering/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-e6b52e.svg)](LICENSE)
+[![Live Preview](https://img.shields.io/badge/Live%20Preview-end--of--wandering.namddg667.top-7aa2f7.svg)](https://end-of-wandering.namddg667.top/)
+
 Real-time WebGL2 / Three.js (`0.187.0`) 3D scene recreation inspired by *Wuthering Waves* (鸣潮) — **Black Shores: "End of Wandering" (黑海岸 · 漂泊的终点)**. Built purely from procedural Three.js geometry, custom GLSL shaders, HDR post-processing, and interactive Web Audio — with zero external 3D models or texture images.
 
 - **Live Preview:** https://end-of-wandering.namddg667.top/
@@ -112,3 +116,7 @@ ffmpeg -y -i "<SOURCE_FLAC>" -vn -c:a aac -b:a 256k -ar 48000 -movflags +faststa
 - **TypeScript** (`^5.8.2`) + **Vite** (`^6.2.0`)
 - **Three.js** (`0.187.0`) — `EffectComposer`, `RenderPass`, `UnrealBloomPass`, `ShaderPass`, `BufferGeometryUtils`
 - **Custom GLSL ES** shaders + **Web Audio API**
+
+## License
+
+Code and shaders are licensed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party game IP and soundtrack rights.
