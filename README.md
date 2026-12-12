@@ -12,6 +12,12 @@ Real-time WebGL2 / Three.js (`0.187.0`) 3D scene recreation inspired by *Wutheri
 >
 > **Intentional Artistic Boundary:** By design, this scene focuses exclusively on pure landscape, sky, mirror water, flora, and Black Shores crystalline/monolith atmosphere — **no piano, no bench, and no character models** are included.
 
+<p align="center">
+  <img src="docs/preview-sunset.jpg" width="32%" alt="Sunset Sanctuary & Mirror Lagoon" />
+  <img src="docs/preview-aurora.jpg" width="32%" alt="Aurora Curtains & Crystalline Islets" />
+  <img src="docs/preview-aerial.jpg" width="32%" alt="Aerial View of Black Shores Archipelago" />
+</p>
+
 ---
 
 ## Key Features
